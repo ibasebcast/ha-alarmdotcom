@@ -35,8 +35,11 @@ from .const import (
     CONF_OTP,
     CONF_OTP_METHOD,
     CONF_OTP_METHODS_LIST,
+    CONF_PROVIDER,
     CONF_REMOVE_ARM_CODE,
     DOMAIN,
+    PROVIDER_ALARMCOM,
+    PROVIDER_TELUS,
 )
 from .schema import vol
 
@@ -81,12 +84,21 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_MFA_TOKEN: user_input.get(CONF_MFA_TOKEN),
             }
 
-            LOGGER.debug("Logging in to Alarm.com...")
+            provider = (
+                self._existing_entry.data.get(CONF_PROVIDER, PROVIDER_ALARMCOM)
+                if self._existing_entry
+                else user_input.get(CONF_PROVIDER, PROVIDER_ALARMCOM)
+            )
+            if provider == PROVIDER_TELUS:
+                self.config[CONF_PROVIDER] = PROVIDER_TELUS
+
+            LOGGER.debug("Logging in to provider %s", provider)
 
             self.bridge = pyadc.AlarmBridge(
                 username=self.config[CONF_USERNAME],
                 password=self.config[CONF_PASSWORD],
                 mfa_token=self.config[CONF_MFA_TOKEN],
+                telus=provider == PROVIDER_TELUS,
             )
 
             try:
@@ -101,13 +113,14 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             except (
                 TimeoutError,
                 aiohttp.ClientError,
+                pyadc.ServiceUnavailable,
                 pyadc.UnexpectedResponse,
                 pyadc.NotAuthorized,
             ):
-                LOGGER.exception("User login failed to contact Alarm.com.")
+                LOGGER.exception("Could not complete sign-in for provider %s", provider)
                 errors["base"] = "cannot_connect"
             except pyadc.AuthenticationFailed:
-                errors["base"] = "invalid_auth"
+                errors["base"] = "telus_invalid_auth" if provider == PROVIDER_TELUS else "invalid_auth"
             except Exception:
                 LOGGER.exception("Got error while initializing Alarm.com.")
                 errors["base"] = "unknown"
@@ -130,6 +143,19 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
             }
         )
+
+        if self._existing_entry is None:
+            creds_schema = creds_schema.extend({
+                vol.Optional(CONF_PROVIDER, default=PROVIDER_ALARMCOM): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            {"value": PROVIDER_ALARMCOM, "label": "Alarm.com"},
+                            {"value": PROVIDER_TELUS, "label": "TELUS SmartHome Security"},
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            })
 
         return self.async_show_form(
             step_id="user",
@@ -262,6 +288,7 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             except (
                 TimeoutError,
                 aiohttp.ClientError,
+                pyadc.ServiceUnavailable,
                 pyadc.UnexpectedResponse,
                 pyadc.NotAuthorized,
             ):

@@ -19,9 +19,9 @@ import humps
 from _pyalarmdotcomajax._version import __version__
 from _pyalarmdotcomajax.access import DeviceAccessManager
 from _pyalarmdotcomajax.const import (
-    API_URL_BASE,
     REQUEST_RETRY_LIMIT,
     SUBMIT_RETRY_LIMIT,
+    TELUS_URL_BASE,
     URL_BASE,
     ResponseTypes,
 )
@@ -200,12 +200,17 @@ class AlarmBridge:
         username: str | None = None,
         password: str | None = None,
         mfa_token: str | None = None,
+        *,
+        telus: bool = False,
     ) -> None:
         """Initialize alarm bridge."""
 
         # We allow username and password to be set after initialization so that we can use an instantiated
         # (but not initialized) AlarmBridge to populate the adc cli command list.
 
+        self.telus = telus
+        self.base_url = TELUS_URL_BASE if telus else URL_BASE
+        self.api_url = self.base_url + "web/api/"
         self._initialized = False
         self.device_access = DeviceAccessManager(self)
 
@@ -287,7 +292,7 @@ class AlarmBridge:
         """Check if we are still logged in. Also functions as keep alive signal."""
 
         try:
-            url = f"{URL_BASE[:-1]}{self.auth_controller.keep_alive_url}?"
+            url = f"{self.base_url[:-1]}{self.auth_controller.keep_alive_url}?"
             f"timestamp={round(datetime.now().timestamp())}"
         except IndexError as err:
             # User has yet to log in.
@@ -945,7 +950,7 @@ class AlarmBridge:
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
                 ),
-                "Referrer": "https://www.alarm.com/web/system/home",
+                "Referer": kwargs["headers"].get("Referer", f"{self.base_url}web/system/home"),
                 "Connection": "keep-alive",
             }
         )
@@ -978,7 +983,7 @@ class AlarmBridge:
             log.debug("Creating new websession.")
             self._websession = aiohttp.ClientSession()
 
-        if self._auth_controller.mfa_cookie:
+        if self._auth_controller.mfa_cookie and url.startswith(self.base_url):
             kwargs.setdefault("cookies", {}).update(
                 {MFA_COOKIE_KEY: self._auth_controller.mfa_cookie}
             )
@@ -1266,7 +1271,7 @@ class AlarmBridge:
             # Explode IDs if id is a list.
             path += "?" + "&".join([f"ids[]={n}" for n in id])
 
-        return f"{API_URL_BASE}{path}"
+        return f"{self.api_url}{path}"
 
     @overload
     async def get(
