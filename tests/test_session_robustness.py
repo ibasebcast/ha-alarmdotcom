@@ -175,6 +175,31 @@ async def test_otp_required_during_a_repair_is_raised_as_such() -> None:
         await bridge.get("websockets/token", None, mini_response=True)
 
 
+async def test_telus_login_uses_provider_verification() -> None:
+    """Only the selected provider handles credentials and verification."""
+    bridge = AlarmBridge("user", "pw", telus=True)
+    auth = bridge.auth_controller
+    authorize = AsyncMock(return_value=auth_mod.TELUS_AUTHORIZATION)
+    submit = AsyncMock()
+    initialize = AsyncMock()
+    legacy = AsyncMock()
+    with (
+        patch.object(auth, "_telus_authorization_url", authorize),
+        patch.object(auth, "_submit_telus_credentials", submit),
+        patch.object(auth, "_initialize_account", initialize),
+        patch.object(auth, "_login_preload", legacy),
+        patch.object(auth, "_login_otp_discovery", legacy),
+    ):
+        await bridge.login()
+
+    authorize.assert_awaited_once()
+    submit.assert_awaited_once_with(auth_mod.TELUS_AUTHORIZATION)
+    initialize.assert_awaited_once()
+    legacy.assert_not_awaited()
+    assert bridge.api_url == "https://smarthome-security.telus.com/web/api/"
+    assert AlarmBridge().api_url == "https://www.alarm.com/web/api/"
+
+
 @pytest.mark.parametrize(
     "error",
     [

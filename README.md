@@ -112,11 +112,9 @@ For Home Assistant Container, see the [manual repair instructions](https://githu
 **HACS (before Home Assistant 2026.11).** If HACS reports that the `alarmdotcom` directory belongs to `pyalarmdotcom/alarmdotcom`, back up Home Assistant and remove the original repository's installed files using its **Remove** or **Uninstall** action in HACS. Both listings are named Alarm.com, so check the repository URL first. Keep the existing Alarm.com entry under **Settings → Devices & Services**. Install `ibasebcast/ha-alarmdotcom` as described above before restarting Home Assistant, then verify that the existing entry loads and HACS shows the maintained repository as installed.
 
 ## Prerequisites
-Before setting up this integration you need the following
-
-1. An active alarm.com account
-2. Know the login for the alarm.com and be able to fill the One-Time Password
-3. Have a device connected to alarm.com
+You need an active security account and at least one connected device. Use
+your Alarm.com credentials and verification method for Alarm.com accounts.
+For migrated TELUS accounts, use the My TELUS credentials described below.
 
 ### Permissions for a dedicated Alarm.com login
 
@@ -127,6 +125,21 @@ In Alarm.com's login management, grant access to the required device categories.
 Missing permissions can produce empty device lists or HTTP 423 responses while other device categories continue working. In #115, enabling Lights/Thermostats for the dedicated HA login immediately restored all four lights. Check permissions before reinstalling, capturing network traffic, or trying another build.
 
 ## Setup
+
+### TELUS SmartHome Security
+
+In **Add Integration → Alarm.com**, select **TELUS SmartHome Security** as the
+security provider and enter the My TELUS credentials you use for the
+[SmartHome Security portal](https://smarthome-security.telus.com/). The default
+provider is **Alarm.com**, including for configuration entries created before this
+option was available.
+
+This option is for accounts that have migrated to My TELUS. If My TELUS requires
+a separate verification challenge that the integration cannot complete, setup
+reports a sign-in error. See the
+[TELUS account migration guide](https://www.telus.com/en/support/article/migrating-smarthome-security-credentials-to-my-telus).
+
+### Alarm.com setup
 
 When adding the integration you will be prompted for:
 

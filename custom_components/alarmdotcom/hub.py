@@ -22,8 +22,10 @@ from .const import (
     CONF_FULL_STATE_POLL_INTERVAL,
     CONF_MFA_TOKEN,
     CONF_OPTIONS_DEFAULT,
+    CONF_PROVIDER,
     DOMAIN,
     PLATFORMS,
+    PROVIDER_TELUS,
 )
 
 log = logging.getLogger(__name__)
@@ -77,6 +79,7 @@ class AlarmHub:
             username=config_entry.data[CONF_USERNAME],
             password=config_entry.data[CONF_PASSWORD],
             mfa_token=config_entry.data.get(CONF_MFA_TOKEN),
+            telus=config_entry.data.get(CONF_PROVIDER) == PROVIDER_TELUS,
         )
 
         self.close_jobs: list[CALLBACK_TYPE] = []
