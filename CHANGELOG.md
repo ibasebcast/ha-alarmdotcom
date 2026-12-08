@@ -1,8 +1,48 @@
-## 2026.11.18 (stable)
+# Development history and maintenance transition
 
-- Align the config flow with migration schema version 5 so existing entries load after switching repositories (#199).
+**November 2026:** The original Alarm.com for Home Assistant integration is being actively revived. This modernization branch starts from the maintained v4 codebase developed by [@ibasebcast](https://github.com/ibasebcast) since March 2026, with the support of original maintainer [@elahd](https://github.com/elahd). We also thank [@uvjustin](https://github.com/uvjustin) for foundational development and all prior contributors.
+
+**Status:** Stable release 2026.11.17 brought the maintained implementation to the original distribution. Both distribution channels share release metadata and runtime source starting with 2026.12.7. Check GitHub Releases for published builds. Earlier stable and beta tags remain unchanged.
+
+**History preservation:** Every entry following this note is reproduced from the maintained project's CHANGELOG without removing any release notes or earlier records. Relative issue and PR numbers in those development entries refer to [ibasebcast/ha-alarmdotcom](https://github.com/ibasebcast/ha-alarmdotcom/issues), unless a full repository is specified. The original project's earlier history and MIT notices are preserved in its Git commits and license files.
+
+---
+
+## 2026.12.7 (stable)
+
+- Preserve camera detection entities during failed discovery ([upstream #578](https://github.com/pyalarmdotcom/alarmdotcom/issues/578)).
+- Correct inverted water-valve state mapping, contributed by ChrisColotti ([#210](https://github.com/ibasebcast/ha-alarmdotcom/pull/210)).
+- Synchronize integration source, release metadata, historical notes, and test coverage across both distributions.
+- Restore the original WebRTC card attribution and MIT notice.
+
+See [release notes](release-notes/2026.12.7.md).
+
+## 2026.11.18 (stable, independent distribution)
+
+- Align the config flow with migration schema version 5 so existing entries load after switching repositories ([#199](https://github.com/ibasebcast/ha-alarmdotcom/issues/199)).
 
 See [release notes](release-notes/2026.11.18.md).
+
+## 2026.11.17 (stable)
+
+- Prepare the maintained implementation for the original distribution's stable channel.
+- Combine the original README structure, screenshots and credits with current device support, feature examples, upgrade instructions and known issues.
+- Align the configuration flow schema with its existing version-5 migration and add migration/reload regression checks.
+- Add HA Core 2026.11.2 compatibility validation and master-branch package/card checks.
+- Preserve original history, license notices, existing independent-distribution update paths, and published beta tags.
+- Direct live v3 upgrades remain unverified; see backup and known-issue guidance in the README.
+
+See [release notes](release-notes/2026.11.17.md).
+
+## 2026.11.16b1 (upstream modernization beta)
+
+- Prepared the maintained v4-derived implementation for voluntary compatibility testing in the original `pyalarmdotcom/alarmdotcom` repository.
+- Restored the original repository's familiar header and live development badges, updated the donation link to support current maintenance at https://buymeacoffee.com/ibasebcast, and retained thanks to Elhad Bar-Shai, Justin Wong (@uvjustin), and other contributors.
+- Preserved the full earlier maintained-development history below, as well as original upstream licensing.
+- Validation workflows now run on the modernization branch, with final Home Assistant 2026.11.x compatibility checks. A prerelease requires deliberate publication, not a branch push.
+- **Community testing:** This is an opt-in prerelease, not a stable rollout. Existing v3 installations, device/entity identities, and automations still need real-world upgrade testing. Please report findings in [original project issue #567](https://github.com/pyalarmdotcom/alarmdotcom/issues/567).
+
+---
 
 ## 2026.11.15 (stable)
 

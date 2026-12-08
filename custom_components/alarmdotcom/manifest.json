@@ -10,10 +10,10 @@
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/ibasebcast/ha-alarmdotcom",
+  "documentation": "https://github.com/pyalarmdotcom/alarmdotcom",
   "integration_type": "hub",
   "iot_class": "cloud_push",
-  "issue_tracker": "https://github.com/ibasebcast/ha-alarmdotcom/issues",
+  "issue_tracker": "https://github.com/pyalarmdotcom/alarmdotcom/issues",
   "quality_scale": "silver",
   "requirements": [
     "beautifulsoup4>=4.10.0",
@@ -22,5 +22,5 @@
     "pyhumps~=3.8.0",
     "typer>=0.15.2"
   ],
-  "version": "2026.11.18"
+  "version": "2026.12.7"
 }
