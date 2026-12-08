@@ -51,6 +51,7 @@ from _pyalarmdotcomajax.controllers.users import (
     AvailableSystemsController,
 )
 from _pyalarmdotcomajax.controllers.water_sensors import WaterSensorController
+from _pyalarmdotcomajax.controllers.water_meter import WaterMeterController
 from _pyalarmdotcomajax.controllers.water_valve import WaterValveController
 from _pyalarmdotcomajax.events import (
     EventBroker,
@@ -91,6 +92,7 @@ from _pyalarmdotcomajax.models import (
     thermostat,
     trouble_condition,
     user,
+    water_meter,
     water_sensor,
     water_valve,
 )
@@ -159,6 +161,7 @@ __all__: tuple[str, ...] = (  # noqa: RUF022
     "thermostat",
     "trouble_condition",
     "user",
+    "water_meter",
     "water_sensor",
     "water_valve",
     # controllers
@@ -258,6 +261,7 @@ class AlarmBridge:
         # Some catalogs omit valve resources even though system relationships advertise them.
         # Fetch only the discovered valve IDs directly, as for image sensors (#178).
         self._water_valves = WaterValveController(self)
+        self._water_meters = WaterMeterController(self)
 
         self._image_sensors = ImageSensorController(self)
         self._image_sensor_images = ImageSensorImageController(self)
@@ -804,6 +808,11 @@ class AlarmBridge:
     def water_valves(self) -> WaterValveController:
         """Get the water valves controller."""
         return self._water_valves
+
+    @property
+    def water_meters(self) -> WaterMeterController:
+        """Get the water meters controller."""
+        return self._water_meters
 
     @property
     def auth_controller(self) -> AuthenticationController:

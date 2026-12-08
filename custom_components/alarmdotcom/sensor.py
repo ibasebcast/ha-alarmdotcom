@@ -15,7 +15,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfVolume
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -143,6 +143,33 @@ def battery_classification_native_value_fn(hub: AlarmHub, resource_id: str) -> s
     return BATTERY_CLASSIFICATION_LABELS.get(classification, str(classification).title())
 
 
+@callback
+def water_meter_supported_fn(hub: AlarmHub, resource_id: str) -> bool:
+    """Check if the device has an associated water meter resource."""
+    return hub.api.water_meters.get(resource_id) is not None
+
+
+@callback
+def water_usage_today_fn(hub: AlarmHub, resource_id: str) -> float | None:
+    """Return today's water usage."""
+    meter = hub.api.water_meters.get(resource_id)
+    return meter.attributes.water_usage_today if meter else None
+
+
+@callback
+def average_daily_water_usage_fn(hub: AlarmHub, resource_id: str) -> float | None:
+    """Return average daily water usage."""
+    meter = hub.api.water_meters.get(resource_id)
+    return meter.attributes.average_daily_water_usage if meter else None
+
+
+@callback
+def water_issues_count_fn(hub: AlarmHub, resource_id: str) -> int | None:
+    """Return active water issues count."""
+    meter = hub.api.water_meters.get(resource_id)
+    return meter.water_issues_count if meter else None
+
+
 @dataclass(frozen=True, kw_only=True)
 class AdcSensorEntityDescription(
     Generic[AdcManagedDeviceT, AdcControllerT],
@@ -151,7 +178,7 @@ class AdcSensorEntityDescription(
 ):
     """Base Alarm.com sensor entity description."""
 
-    native_value_fn: Callable[[AlarmHub, str], str | int | None]
+    native_value_fn: Callable[[AlarmHub, str], str | int | float | None]
     """Return the sensor native value."""
 
 
@@ -176,6 +203,36 @@ ENTITY_DESCRIPTIONS: list[AdcSensorEntityDescription] = [
         options=BATTERY_CLASSIFICATION_OPTIONS,
         supported_fn=battery_classification_supported_fn,
         native_value_fn=battery_classification_native_value_fn,
+    ),
+    AdcSensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
+        key="water_usage_today",
+        controller_fn=lambda hub, _: hub.api.water_meters,
+        name="Water Usage Today",
+        device_class=SensorDeviceClass.WATER,
+        native_unit_of_measurement=UnitOfVolume.GALLONS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        supported_fn=water_meter_supported_fn,
+        native_value_fn=water_usage_today_fn,
+    ),
+    AdcSensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
+        key="average_daily_water_usage",
+        controller_fn=lambda hub, _: hub.api.water_meters,
+        name="Average Daily Water Usage",
+        native_unit_of_measurement=UnitOfVolume.GALLONS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:water",
+        supported_fn=water_meter_supported_fn,
+        native_value_fn=average_daily_water_usage_fn,
+    ),
+    AdcSensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
+        key="water_issues_count",
+        controller_fn=lambda hub, _: hub.api.water_meters,
+        name="Water Issues",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:water-alert",
+        supported_fn=water_meter_supported_fn,
+        native_value_fn=water_issues_count_fn,
     ),
 ]
 
