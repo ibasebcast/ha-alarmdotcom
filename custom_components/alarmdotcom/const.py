@@ -9,7 +9,8 @@ DOMAIN = "alarmdotcom"
 CONF_PROVIDER = "provider"
 PROVIDER_ALARMCOM = "alarmcom"
 PROVIDER_TELUS = "telus"
-ISSUE_URL = "https://github.com/ibasebcast/ha-alarmdotcom/issues"
+ISSUE_URL = "https://github.com/pyalarmdotcom/alarmdotcom/issues"
+
 STARTUP_MESSAGE = f"""
 ===================================================================
 {DOMAIN}

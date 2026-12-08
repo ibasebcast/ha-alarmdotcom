@@ -1,6 +1,6 @@
 # Maintained Fork
 
-This repository is an actively maintained fork of the original **Alarm.com for Home Assistant** integration.
+This is the maintained independent distribution of **Alarm.com for Home Assistant**. The [official repository](https://github.com/pyalarmdotcom/alarmdotcom) is the source of record; both distributions share runtime code, release notes and version numbers. Existing users can remain on this update channel. See [distribution maintenance](docs/maintenance/distribution-parity.md).
 
 The goal of this fork is to maintain compatibility with modern Home Assistant releases while continuing development of the Alarm.com integration as the Home Assistant platform evolves.
 
@@ -55,7 +55,7 @@ Because this integration communicates with Alarm.com cloud services, functionali
 
 ## Installation
 
-**Stable release:** [2026.11.15](release-notes/2026.11.15.md). See the [changelog](CHANGELOG.md) for earlier releases.
+**Stable release:** [Latest published release](https://github.com/ibasebcast/ha-alarmdotcom/releases/latest). See the [changelog](CHANGELOG.md) for earlier releases.
 
 Back up Home Assistant before updating through Marketplace or HACS. Restart Home Assistant after the update.
 
@@ -502,6 +502,10 @@ This fork exists to provide:
 * Long-term maintenance of the integration
 
 ---
+
+# Credits
+
+Thanks to [Elhad Bar-Shai](https://github.com/elahd), [Justin Wong](https://github.com/uvjustin), and all prior contributors. We also credit [kjjohnsen](https://github.com/kjjohnsen) for the earlier [Alarm.com WebRTC camera integration and card](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration). Its card was [first committed on February 14, 2026](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration/commit/ceea6e9880310a1e41fd0700f2ea507fc1c0997e), before [this project's initial camera-card commit on March 20, 2026](https://github.com/ibasebcast/ha-alarmdotcom/commit/a1bba5484d4b65e6857b3cf0e09e05dce7406948). Both distributed card sources retain the original copyright and MIT license notice.
 
 # License
 
