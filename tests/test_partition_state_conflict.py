@@ -14,7 +14,13 @@ def snapshot(state, **attrs):
     """Build a normalized partition snapshot."""
     return Resource.from_dict({
         "type": "devices/partition", "id": "panel",
-        "attributes": {"state": state.value, "desiredState": state.value, **attrs},
+        "attributes": {
+            "state": state.value, "desiredState": state.value,
+            "batteryLevelNull": None, "batteryLevelClassification": None,
+            "canBeSaved": True, "canConfirmStateChange": True,
+            "canReceiveCommands": True, "hasPermissionToChangeState": True,
+            "remoteCommandsEnabled": True, **attrs,
+        },
     })
 
 
