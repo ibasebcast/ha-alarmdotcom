@@ -948,6 +948,7 @@ class AlarmBridge:
         """Close connection and cleanup."""
 
         self._ws_controller.stop()
+        self._partitions.cancel_state_rechecks()
 
         if self._reconcile_task is not None and not self._reconcile_task.done():
             self._reconcile_task.cancel()

@@ -122,6 +122,7 @@ def extra_state_attributes(hub: AlarmHub, partition_id: str) -> Mapping[str, Any
 
     return {
         "uncleared_issues": resource.attributes.needs_clear_issues_prompt,
+        "state_conflict": resource.attributes.state_conflict,
     }
 
 
@@ -131,7 +132,7 @@ def state_fn(hub: AlarmHub, partition_id: str) -> AlarmControlPanelState | None:
 
     resource = hub.api.partitions[partition_id]
 
-    if resource.attributes.is_malfunctioning:
+    if resource.attributes.is_malfunctioning or resource.attributes.state_conflict:
         return None
 
     # Mapping of PartitionState to AlarmControlPanelState
