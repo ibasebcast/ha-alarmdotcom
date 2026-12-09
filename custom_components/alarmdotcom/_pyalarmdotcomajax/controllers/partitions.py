@@ -71,7 +71,7 @@ ARMING_OPTIONS_BODY = {
 
 # A catalog response may lag a genuine panel event by several minutes (#576, #585).
 # An unresolved disagreement is unknown, not a claim that the panel stayed armed/disarmed.
-PARTITION_EVENT_CONFLICT_WINDOW_S = 180.0
+PARTITION_EVENT_CONFLICT_WINDOW_S = 240.0
 PARTITION_CONFLICT_RECHECK_S = 15.0
 TERMINAL_PARTITION_STATES = frozenset({
     PartitionState.DISARMED, PartitionState.ARMED_STAY, PartitionState.ARMED_AWAY, PartitionState.ARMED_NIGHT,
@@ -104,7 +104,10 @@ class PartitionController(BaseController[Partition]):
         """Apply a recognized WebSocket state immediately."""
         if isinstance(message, EventWSMessage) and message.subtype in self._event_state_map:
             state = self._event_state_map[message.subtype]
-            self._recent_partition_events[adc_resource.id] = (state, time.monotonic())
+            # Duplicate same-state events do not indefinitely extend the window.
+            if adc_resource.attributes.state != state or adc_resource.attributes.state_conflict:
+                self._recent_partition_events[adc_resource.id] = (state, time.monotonic())
+            adc_resource.api_resource.attributes["desired_state"] = state.value
             adc_resource.api_resource.attributes["state_conflict"] = False
             if task := self._state_rechecks.pop(adc_resource.id, None):
                 task.cancel()

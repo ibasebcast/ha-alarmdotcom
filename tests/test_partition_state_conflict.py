@@ -58,7 +58,7 @@ async def test_expired_event_and_alarm_reports_are_not_suppressed():
     assert controller._prepare_refresh_resource(alarm, time.monotonic()) is alarm
     transition = snapshot(PartitionState.DISARMED, desiredState=PartitionState.ARMED_AWAY.value)
     assert controller._prepare_refresh_resource(transition, time.monotonic()) is transition
-    controller._recent_partition_events["panel"] = (PartitionState.DISARMED, time.monotonic() - 181)
+    controller._recent_partition_events["panel"] = (PartitionState.DISARMED, time.monotonic() - 241)
     raw = snapshot(PartitionState.ARMED_AWAY)
     assert controller._prepare_refresh_resource(raw, time.monotonic()) is raw
     assert "panel" not in controller._recent_partition_events

@@ -60,7 +60,7 @@ async def async_setup_entry(
 
     # Share the camera inventory and authentication retry with the camera and
     # detection platforms. Video permissions must not break scene entities.
-    if (session := entry.runtime_data.camera_session) is None:
+    if (session := getattr(entry.runtime_data, "camera_session", None)) is None:
         return
     try:
         cameras = await session.get_camera_list()
