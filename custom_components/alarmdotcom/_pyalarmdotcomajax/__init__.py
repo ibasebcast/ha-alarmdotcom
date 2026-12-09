@@ -686,9 +686,9 @@ class AlarmBridge:
             if isinstance(result, AuthenticationException) and not isinstance(result, NotAuthorized):
                 raise result
             if isinstance(result, NotAuthorized):
-                log.debug("A controller refresh was refused by Alarm.com (not a login problem): %s", result)
+                log.debug("A controller refresh was refused by Alarm.com (not a login problem).")
             elif isinstance(result, Exception):
-                log.debug("A controller refresh failed: %r", result)
+                log.warning("An Alarm.com controller refresh failed (%s); device data may be stale.", type(result).__name__)
 
 
     def request_reconcile(self, reason: str, delay_s: float = RECONCILE_DELAY_S) -> None:
@@ -724,9 +724,9 @@ class AlarmBridge:
 
             try:
                 await self._device_catalogs._refresh()  # noqa: SLF001
-            except Exception:
-                # The periodic full refresh is the backstop; a failed reconcile must not take anything down.
-                log.debug("Reconcile failed (%s).", reason, exc_info=True)
+            except Exception as err:
+                # Do not log response bodies or account identifiers.
+                log.warning("Alarm.com device reconciliation failed (%s); device data may be stale.", type(err).__name__)
                 return
 
     async def start_event_monitoring(
