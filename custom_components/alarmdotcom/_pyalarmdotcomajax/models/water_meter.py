@@ -1,6 +1,6 @@
 """Alarm.com model for WaterMeters."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 
 from _pyalarmdotcomajax.models.base import (
@@ -14,7 +14,6 @@ class WaterVolumeUnit(Enum):
     """Volume unit reported by Alarm.com water meters."""
 
     GALLONS = 0
-    LITERS = 1
     UNKNOWN = -1
 
     @classmethod
@@ -31,10 +30,11 @@ class WaterMeterAttributes(AdcResourceAttributes):
     average_daily_water_usage: float | None = None
     daily_usage_display_minimum: float | None = None
     daily_usage_display_maximum: float | None = None
-    volume_unit: WaterVolumeUnit = WaterVolumeUnit.GALLONS
+    volume_unit: WaterVolumeUnit = WaterVolumeUnit.UNKNOWN
     requires_calibration_setup: bool = False
     has_valve: bool = False
     device_model_id: int | None = None
+    water_issues_count: int = 0
 
 
 @dataclass
@@ -43,7 +43,6 @@ class WaterMeter(AdcDeviceResource[WaterMeterAttributes]):
 
     resource_type = ResourceType.WATER_METER
     attributes_type = WaterMeterAttributes
-    water_issues_count: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
         """Initialize the resource."""
@@ -51,6 +50,6 @@ class WaterMeter(AdcDeviceResource[WaterMeterAttributes]):
         water_issues = (self.api_resource.relationships or {}).get("waterIssues")
         if water_issues and isinstance(water_issues.meta, dict):
             try:
-                self.water_issues_count = int(water_issues.meta.get("count", 0))
+                self.attributes.water_issues_count = int(water_issues.meta.get("count", 0))
             except (TypeError, ValueError):
-                self.water_issues_count = 0
+                self.attributes.water_issues_count = 0
