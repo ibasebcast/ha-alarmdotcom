@@ -27,7 +27,7 @@ async def test_camera_discovery_retries_failed_inventory():
     """An unsuccessful discovery must not be cached as an empty inventory."""
     session = AlarmCameraSession("synthetic", session=MagicMock())
     session._fetch_camera_list = AsyncMock(side_effect=[ValueError("bad inventory"), []])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="bad inventory"):
         await session.get_camera_list()
     assert await session.get_camera_list() == []
     assert await session.get_camera_list() == []
@@ -44,6 +44,7 @@ async def test_camera_discovery_retries_failed_inventory():
      (SensorState.LOW, True), (SensorState.FULL, False)],
 )
 def test_sensor_states_are_explicit(state, expected):
+    """Ambiguous states must not report a closed contact."""
     hub = SimpleNamespace(api=SimpleNamespace(sensors={"zone": SimpleNamespace(
         attributes=SimpleNamespace(state=state, device_type=SensorSubtype.CONTACT_SENSOR),
     )}, water_sensors={}))
@@ -52,6 +53,7 @@ def test_sensor_states_are_explicit(state, expected):
 
 @pytest.mark.parametrize("subtype", [SensorSubtype.GLASS_BREAK_DETECTOR, SensorSubtype.PANEL_GLASS_BREAK_DETECTOR])
 def test_glass_break_device_class_is_compatible(subtype):
+    """Both glass-break types use the available device class."""
     hub = SimpleNamespace(api=SimpleNamespace(sensors={"zone": SimpleNamespace(
         attributes=SimpleNamespace(device_type=subtype),
     )}, water_sensors={}))

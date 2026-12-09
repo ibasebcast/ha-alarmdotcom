@@ -11,17 +11,19 @@ from _pyalarmdotcomajax.models.partition import PartitionState
 
 
 def snapshot(state, **attrs):
+    """Build a normalized partition snapshot."""
     return Resource.from_dict({
         "type": "devices/partition", "id": "panel",
         "attributes": {"state": state.value, "desiredState": state.value, **attrs},
     })
 
 
-@pytest.mark.parametrize("event,stale", [
+@pytest.mark.parametrize(("event", "stale"), [
     (PartitionState.DISARMED, PartitionState.ARMED_AWAY),
     (PartitionState.ARMED_STAY, PartitionState.DISARMED),
 ])
 async def test_conflicting_snapshot_is_unknown_and_rechecked(monkeypatch, event, stale):
+    """Qualify a conflicting state without mutating the shared response."""
     controller = partitions.PartitionController(MagicMock())
     controller._resources["panel"] = MagicMock()
     controller._recent_partition_events["panel"] = (event, time.monotonic())
@@ -29,9 +31,10 @@ async def test_conflicting_snapshot_is_unknown_and_rechecked(monkeypatch, event,
     raw = snapshot(stale)
     qualified = controller._prepare_refresh_resource(raw, time.monotonic())
     assert qualified.attributes["state"] == PartitionState.UNKNOWN.value
-    assert qualified.attributes["stateConflict"] is True
+    assert qualified.attributes["state_conflict"] is True
     assert raw.attributes["state"] == stale.value
     assert raw is not qualified
+    assert partitions.Partition(qualified).attributes.state_conflict is True
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     controller._bridge.request_reconcile.assert_called_once_with("partition state disagreement")
@@ -41,6 +44,7 @@ async def test_conflicting_snapshot_is_unknown_and_rechecked(monkeypatch, event,
 
 
 async def test_expired_event_and_alarm_reports_are_not_suppressed():
+    """Do not mask alarm reports, transitions or later polling results."""
     controller = partitions.PartitionController(MagicMock())
     controller._resources["panel"] = MagicMock()
     controller._recent_partition_events["panel"] = (PartitionState.DISARMED, time.monotonic())

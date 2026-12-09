@@ -548,7 +548,7 @@ class AlarmCameraSession:
         if isinstance(data, dict):
             data = [data]
         if not isinstance(data, list):
-            raise ValueError("Invalid camera inventory data")
+            raise TypeError("Invalid camera inventory data")
         cameras: list[dict] = []
         for cam in data:
             if not isinstance(cam, dict) or not cam.get("id") or not isinstance(cam.get("attributes"), dict):

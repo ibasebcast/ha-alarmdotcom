@@ -101,11 +101,11 @@ class PartitionController(BaseController[Partition]):
         self._state_rechecks: dict[str, asyncio.Task] = {}
 
     async def _handle_event(self, adc_resource: Partition, message: BaseWSMessage) -> Partition:
-        """A new recognized WebSocket state is applied immediately."""
+        """Apply a recognized WebSocket state immediately."""
         if isinstance(message, EventWSMessage) and message.subtype in self._event_state_map:
             state = self._event_state_map[message.subtype]
             self._recent_partition_events[adc_resource.id] = (state, time.monotonic())
-            adc_resource.api_resource.attributes["stateConflict"] = False
+            adc_resource.api_resource.attributes["state_conflict"] = False
             if task := self._state_rechecks.pop(adc_resource.id, None):
                 task.cancel()
         return adc_resource
@@ -121,13 +121,13 @@ class PartitionController(BaseController[Partition]):
             return resource
         # Do not suppress alarm indicators, transitions, or an unknown report.
         reported = PartitionState(resource.attributes.get(ATTR_STATE))
-        desired = PartitionState(resource.attributes.get(ATTR_DESIRED_STATE))
+        desired = PartitionState(resource.attributes.get("desired_state", resource.attributes.get(ATTR_DESIRED_STATE)))
         if (
             reported not in TERMINAL_PARTITION_STATES
             or reported == state
             or desired not in (reported, PartitionState.UNKNOWN)
-            or resource.attributes.get("hasActiveAlarm")
-            or resource.attributes.get("isMalfunctioning")
+            or resource.attributes.get("has_active_alarm", resource.attributes.get("hasActiveAlarm"))
+            or resource.attributes.get("is_malfunctioning", resource.attributes.get("isMalfunctioning"))
         ):
             if task := self._state_rechecks.pop(resource.id, None):
                 task.cancel()
@@ -137,8 +137,9 @@ class PartitionController(BaseController[Partition]):
         qualified.attributes = {
             **resource.attributes,
             ATTR_STATE: PartitionState.UNKNOWN.value,
+            "desired_state": PartitionState.UNKNOWN.value,
             ATTR_DESIRED_STATE: PartitionState.UNKNOWN.value,
-            "stateConflict": True,
+            "state_conflict": True,
         }
         if resource.id not in self._state_rechecks:
             log.warning("Alarm.com panel event and refresh disagree; reporting unknown until rechecked.")
