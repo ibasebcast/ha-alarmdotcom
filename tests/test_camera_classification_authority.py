@@ -73,7 +73,7 @@ def test_history_classification_preserves_only_explicit_integer_values(value, ex
     assert attrs.ov_classification == expected
 
 
-@pytest.mark.parametrize(("value", "expected"), [(0, "person"), (1, "vehicle"), (101, "animal"), (4, "package"), (104, "person"), (103, "vehicle")])
+@pytest.mark.parametrize(("value", "expected"), [(0, "person"), (1, "vehicle"), (101, "animal"), (4, "package"), (104, "person"), (103, "vehicle"), (102, "vehicle"), (105, "person")])
 async def test_explicit_history_classification_activates_only_its_camera_and_class(hass, monkeypatch, value, expected):
     """Deliver real model classifications through the broker to actual sensors."""
     clock, api, tracker, sensors = await _setup(hass, monkeypatch)
@@ -284,6 +284,133 @@ async def test_large_history_window_reads_past_ten_pages(hass, monkeypatch):
         await tracker.async_poll()
         assert api.get_activity_history.await_count == 14
         assert tracker._last_poll_end == clock[0]
+        assert sensors["camera-a", "vehicle"].is_on
+    finally:
+        _stop(sensors)
+
+
+async def test_busy_overlap_does_not_evict_still_relevant_event_ids(hass, monkeypatch):
+    """More than 4096 records in the overlap must not repeat activity delivery."""
+    clock, api, tracker, sensors = await _setup(hass, monkeypatch)
+    monkeypatch.setattr(activity_history, "HISTORY_PAGE_SIZE", 5000)
+    tracker._fire_activity_event = MagicMock()
+    try:
+        clock[0] = BASE + timedelta(seconds=40)
+        events = [_event(None, event_id=f"busy-{index}") for index in range(4097)]
+        api.get_activity_history.return_value = events
+        await tracker.async_poll()
+        assert tracker._fire_activity_event.call_count == len(events)
+        await tracker.async_poll()
+        assert tracker._fire_activity_event.call_count == len(events)
+    finally:
+        _stop(sensors)
+
+
+async def test_dedup_retention_survives_outage_then_expires(hass, monkeypatch):
+    """Preserve IDs while retrying an old window and reclaim them once it passes."""
+    clock, api, tracker, sensors = await _setup(hass, monkeypatch)
+    tracker._fire_activity_event = MagicMock()
+    try:
+        clock[0] = BASE + timedelta(seconds=20)
+        api.get_activity_history.return_value = [_event(1)]
+        await tracker.async_poll()
+        clock[0] += timedelta(minutes=6)
+        api.get_activity_history.side_effect = TimeoutError()
+        await tracker.async_poll()
+        api.get_activity_history.side_effect = None
+        await tracker.async_poll()
+        assert tracker._fire_activity_event.call_count == 1
+        assert tracker._seen_events
+        api.get_activity_history.return_value = []
+        clock[0] += timedelta(minutes=6)
+        await tracker.async_poll()
+        # One completed catch-up read advances the query window; the next read
+        # can reclaim IDs outside that window without replay during recovery.
+        await tracker.async_poll()
+        assert not tracker._seen_events
+        assert not tracker._camera_events
+    finally:
+        _stop(sensors)
+
+
+async def test_cancelled_poll_releases_lock_without_advancing_cursor(hass, monkeypatch):
+    """Cancellation cannot block the next poll or commit a partial result."""
+    clock, api, tracker, sensors = await _setup(hass, monkeypatch)
+    entered = asyncio.Event()
+    async def fetch(**_kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+    api.get_activity_history.side_effect = fetch
+    try:
+        clock[0] = BASE + timedelta(seconds=20)
+        checkpoint = tracker._last_poll_end
+        task = asyncio.create_task(tracker.async_poll())
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not tracker._poll_lock.locked()
+        assert tracker._last_poll_end == checkpoint
+        api.get_activity_history.side_effect = None
+        api.get_activity_history.return_value = [_event(1)]
+        await tracker.async_poll()
+        assert sensors["camera-a", "vehicle"].is_on
+    finally:
+        _stop(sensors)
+
+
+async def test_removed_sensor_unsubscribes_both_delivery_paths(hass, monkeypatch):
+    """Removal cancels the pulse and detaches live and history subscriptions."""
+    clock, api, _tracker, sensors = await _setup(hass, monkeypatch)
+    try:
+        clock[0] = BASE + timedelta(seconds=20)
+        sensor = sensors["camera-a", "vehicle"]
+        api.events.publish(camera_detection.DeviceActivityMessage(id="camera-a", event_type=210, extra="category=1"))
+        assert sensor._cancel_clear is not None
+        sensor.entity_id = "binary_sensor.review_vehicle"
+        await sensor.async_remove(force_remove=True)
+        assert sensor._cancel_clear is None
+        sensor.async_write_ha_state.reset_mock()
+        clock[0] += timedelta(seconds=1)
+        api.events.publish(camera_detection.DeviceActivityMessage(id="camera-a", event_type=210, extra="category=1"))
+        api.events.publish(camera_detection.CameraDetectionMessage(id="camera-a", classification=1, occurred_at=clock[0]))
+        sensor.async_write_ha_state.assert_not_called()
+    finally:
+        _stop(sensors)
+
+
+def test_missing_history_classification_is_not_person():
+    """Person is zero, so omission must remain explicitly unclassified."""
+    assert HistoryEventAttributes.from_dict({}).ov_classification is None
+
+
+@pytest.mark.parametrize("timestamp", ["invalid", "2026-12-12T18:00:10"])
+async def test_malformed_or_naive_history_time_never_pulses(hass, monkeypatch, timestamp):
+    """Reject ambiguous history timestamps before dispatching camera detections."""
+    clock, api, tracker, sensors = await _setup(hass, monkeypatch)
+    try:
+        clock[0] = BASE + timedelta(seconds=20)
+        event = _event(1)
+        event.attributes.event_date = timestamp
+        api.get_activity_history.return_value = [event]
+        await tracker.async_poll()
+        assert not any(sensor.is_on for sensor in sensors.values())
+    finally:
+        _stop(sensors)
+
+
+async def test_named_camera_history_without_numeric_event_type_is_supported(hass, monkeypatch):
+    """Use the observed event name when the optional numeric event type is absent."""
+    clock, api, tracker, sensors = await _setup(hass, monkeypatch)
+    try:
+        clock[0] = BASE + timedelta(seconds=20)
+        event = HistoryEvent(api_resource=Resource.from_dict({
+            "id": "named-only", "type": "activity/history-event",
+            "attributes": {"globalDeviceId": "camera-a", "eventTypeName": "VideoCameraTriggered",
+                           "eventDate": (BASE + timedelta(seconds=10)).isoformat(), "ovClassification": 1},
+        }))
+        api.get_activity_history.return_value = [event]
+        await tracker.async_poll()
         assert sensors["camera-a", "vehicle"].is_on
     finally:
         _stop(sensors)

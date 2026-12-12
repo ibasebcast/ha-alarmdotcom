@@ -49,7 +49,6 @@ _LOGGER = logging.getLogger(__name__)
 # without re-processing the account's entire activity history.
 INITIAL_LOOKBACK = timedelta(minutes=5)
 HISTORY_PAGE_SIZE = 100
-HISTORY_DEDUP_LIMIT = 4096
 
 # Default poll interval, used until a user configures their own via the
 # options flow (see config_flow.py's ADCOptionsFlowHandler.async_step_polling).
@@ -160,8 +159,8 @@ class ActivityFeedTracker:
         self.hub = hub
         self._started_at = dt_util.utcnow()
         self._poll_lock = asyncio.Lock()
-        self._seen_events: deque[tuple[str, ...]] = deque(maxlen=HISTORY_DEDUP_LIMIT)
-        self._camera_events: deque[tuple[tuple[str, ...], int]] = deque(maxlen=HISTORY_DEDUP_LIMIT)
+        self._seen_events: dict[tuple[str, ...], datetime] = {}
+        self._camera_events: dict[tuple[tuple[str, ...], int], datetime] = {}
         self._mechanical_events: deque[tuple[str, str]] = deque(maxlen=128)
         self._reconciled_activity: deque[tuple[str, str, str]] = deque(maxlen=256)
         self._last_poll_end: datetime = dt_util.utcnow() - INITIAL_LOOKBACK
@@ -250,9 +249,10 @@ class ActivityFeedTracker:
         if not self._started_at <= occurred_at <= now or now - occurred_at > INITIAL_LOOKBACK:
             return
         key = (self._event_key(event), classification)
-        if key in self._camera_events:
+        already_seen = key in self._camera_events
+        self._camera_events[key] = now
+        if already_seen:
             return
-        self._camera_events.append(key)
         self.hub.api.events.publish(CameraDetectionMessage(
             id=attrs.global_device_id, classification=classification, occurred_at=occurred_at,
         ))
@@ -292,6 +292,11 @@ class ActivityFeedTracker:
             return
 
         self._last_poll_end = poll_end
+        # Keep every ID still relevant to this query window. A fixed-size FIFO
+        # can evict IDs while a busy account is still returning them in overlap.
+        # Use poll_start so an outage does not expire IDs before its retry reads.
+        self._seen_events = {key: seen for key, seen in self._seen_events.items() if seen >= poll_start}
+        self._camera_events = {key: seen for key, seen in self._camera_events.items() if seen >= poll_start}
 
         known_lock_ids = {lock.id for lock in self.hub.api.locks}
         known_garage_door_ids = {door.id for door in self.hub.api.garage_doors}
@@ -306,9 +311,10 @@ class ActivityFeedTracker:
             # before ordinary feed deduplication, and deduplicate only valid evidence.
             self._publish_camera_detection(event, poll_end)
             event_key = self._event_key(event)
-            if event_key in self._seen_events:
+            already_seen = event_key in self._seen_events
+            self._seen_events[event_key] = poll_end
+            if already_seen:
                 continue
-            self._seen_events.append(event_key)
             event_type_name = event.attributes.event_type_name
 
             # History can arrive late. Never replay a historical unlock or contact
