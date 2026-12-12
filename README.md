@@ -234,6 +234,10 @@ This is a standard HA action with response data. An existing MCP connection that
 | Thermostat   | Heat, Cool, Auto, Fan                 | ✔      | ✔           | ✔           | Fan-only mode runs for the maximum duration supported by Alarm.com        |
 | Camera       | Live WebRTC stream, Snapshot          | ✔      | -           |-           | Live playback uses the bundled `custom:alarm-webrtc-card`; snapshots depend on camera support                    |
 
+Water sensors with explicit Issue/OK states appear as Problem/OK. Other water
+sensors retain the Moisture device class; an issue indicator is not a confirmed
+water leak. Classification follows the reported state rather than the device name.
+
 Alarm.com reports battery data by device. **Battery** shows a percentage when the device supplies one.
 **Battery Status** shows the classification returned by Alarm.com. A status of `None` means Alarm.com
 reported its `NONE` classification, so it does not indicate a percentage or a confirmed healthy battery.
