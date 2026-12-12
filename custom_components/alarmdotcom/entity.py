@@ -279,6 +279,11 @@ class AdcEntity(Entity, Generic[AdcManagedDeviceT, AdcControllerT]):
     def event_handler(self, message: pyadc.EventBrokerMessage) -> None:
         """Handle event message."""
 
+        # A meter and its valve can share an Alarm.com ID, but not a controller.
+        # Meter telemetry must never update or remove the existing valve entity.
+        if isinstance(message, pyadc.ResourceEventMessage) and isinstance(message.resource, pyadc.water_meter.WaterMeter):
+            return
+
         if self.resource_id not in self.hub.api.managed_devices:
             # Deleted, or the delete was missed: every handler below reads the resource and would raise.
             self.hass.async_create_task(self.remove())
@@ -296,4 +301,5 @@ class AdcEntity(Entity, Generic[AdcManagedDeviceT, AdcControllerT]):
 
             self.async_write_ha_state()
         elif message.topic == pyadc.EventBrokerTopic.RESOURCE_DELETED:
-            self.hass.async_create_task(self.remove())
+            if self.controller.get(self.resource_id) is None:
+                self.hass.async_create_task(self.remove())

@@ -52,6 +52,7 @@ from _pyalarmdotcomajax.controllers.users import (
     AvailableSystemsController,
 )
 from _pyalarmdotcomajax.controllers.water_sensors import WaterSensorController
+from _pyalarmdotcomajax.controllers.water_meter import WaterMeterController
 from _pyalarmdotcomajax.controllers.water_valve import WaterValveController
 from _pyalarmdotcomajax.events import (
     EventBroker,
@@ -93,6 +94,7 @@ from _pyalarmdotcomajax.models import (
     thermostat,
     trouble_condition,
     user,
+    water_meter,
     water_sensor,
     water_valve,
 )
@@ -162,6 +164,7 @@ __all__: tuple[str, ...] = (  # noqa: RUF022
     "thermostat",
     "trouble_condition",
     "user",
+    "water_meter",
     "water_sensor",
     "water_valve",
     # controllers
@@ -289,6 +292,7 @@ class AlarmBridge:
         # Some catalogs omit valve resources even though system relationships advertise them.
         # Fetch only the discovered valve IDs directly, as for image sensors (#178).
         self._water_valves = WaterValveController(self)
+        self._water_meters = WaterMeterController(self)
 
         self._image_sensors = ImageSensorController(self)
         self._image_sensor_images = ImageSensorImageController(self)
@@ -842,6 +846,11 @@ class AlarmBridge:
         return self._water_valves
 
     @property
+    def water_meters(self) -> WaterMeterController:
+        """Get the water meters controller."""
+        return self._water_meters
+
+    @property
     def auth_controller(self) -> AuthenticationController:
         """Get the authentication controller."""
         return self._auth_controller
@@ -871,9 +880,12 @@ class AlarmBridge:
     def get_controller(self, resource_id: str) -> BaseController:
         """Get the resource controller for a given resource."""
 
+        # Prefer the managed device if a water meter shares its raw ID.
         for controller in self.resource_controllers:
-            if resource_id in controller:
+            if controller is not self._water_meters and resource_id in controller:
                 return controller
+        if resource_id in self._water_meters:
+            return self._water_meters
 
         raise UnknownDevice(f"Couldn't find controller for: {resource_id}")
 
@@ -900,12 +912,17 @@ class AlarmBridge:
     def resources(self) -> dict[str, AdcResource]:
         """Get ADC resources across all controllers."""
 
-        return {
+        # Preserve legacy raw-ID lookup for valves and other managed devices.
+        # Water meters remain individually accessible through water_meters.
+        resources = {meter.id: meter for meter in self._water_meters}
+        resources.update({
             resource.id: resource
             for controller in self.resource_controllers
+            if controller is not self._water_meters
             for resource in controller.items
             if isinstance(resource, AdcResource)
-        }
+        })
+        return resources
 
     @property
     def managed_devices(
