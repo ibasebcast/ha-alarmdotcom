@@ -58,8 +58,10 @@ def test_camera_analytics_debug_excludes_private_event_fields(caplog):
             id="123-45", event_type=163, extra="token=scene-secret",
         ))
     assert caplog.messages == [
-        "Camera analytics event type=71 classifications=person, vehicle source=2",
-        "Camera analytics event type=210 classifications=none",
+        "Camera analytics event type=71 classifications=person, vehicle source=2 "
+        "cnff_status=mixed category_status=missing cnff_classes=person, vehicle category_classes=none",
+        "Camera analytics event type=210 classifications=none "
+        "cnff_status=missing category_status=unsupported cnff_classes=none category_classes=none",
     ]
 
 

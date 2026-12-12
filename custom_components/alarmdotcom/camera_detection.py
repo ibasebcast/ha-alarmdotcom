@@ -2,8 +2,9 @@
 Momentary object classification sensors from Alarm.com camera events.
 
 Classification IDs and query-string names follow the HA-ADC/pyadc camera
-implementation. Only confirmed detection events are accepted; changing an
-analytics rule must not look like a person arriving.
+implementation. Type 71 cnff semantics remain under investigation: a broad
+notification filter must not be assumed to match the app history classification.
+Rule-setting events are excluded from detection pulses.
 """
 
 from __future__ import annotations
@@ -51,6 +52,40 @@ def detected_objects(event_type: int, extra: str) -> set[str]:
     return result
 
 
+def _metadata_summary(extra: str) -> tuple[str, str, str, str]:
+    """Describe only allowlisted class values and fixed metadata states."""
+    fields = parse_qs(extra.lstrip("?"), keep_blank_values=True)
+    names = [name.strip().lower() for value in fields.get("cnff", [])
+             for name in value.split(",") if name.strip()]
+    if "cnff" not in fields:
+        named_status = "missing"
+    elif not names:
+        named_status = "empty"
+    elif all(name in CATEGORY_NAMES for name in names):
+        named_status = "recognized"
+    elif any(name in CATEGORY_NAMES for name in names):
+        named_status = "mixed"
+    else:
+        named_status = "unsupported"
+    numeric_statuses = set()
+    for value in fields.get("category", []):
+        if not value.strip():
+            numeric_statuses.add("empty")
+            continue
+        try:
+            category = int(value)
+        except ValueError:
+            numeric_statuses.add("invalid")
+        else:
+            numeric_statuses.add("recognized" if category in CATEGORY_IDS else "unsupported")
+    return (
+        named_status,
+        "+".join(sorted(numeric_statuses)) if numeric_statuses else "missing",
+        ", ".join(sorted(detected_objects(71, extra))) or "none",
+        ", ".join(sorted(detected_objects(210, extra))) or "none",
+    )
+
+
 @callback
 def log_camera_detection(message: Any, *, sources: dict[str, int] | None = None) -> None:
     """Log only the event type and allowlisted object classes."""
@@ -61,11 +96,14 @@ def log_camera_detection(message: Any, *, sources: dict[str, int] | None = None)
     ):
         return
     classifications = detected_objects(message.event_type, message.extra)
+    named_status, numeric_status, named_classes, numeric_classes = _metadata_summary(message.extra)
     _LOGGER.debug(
-        "Camera analytics event type=%s classifications=%s%s",
+        "Camera analytics event type=%s classifications=%s%s "
+        "cnff_status=%s category_status=%s cnff_classes=%s category_classes=%s",
         message.event_type,
         ", ".join(sorted(classifications)) or "none",
         f" source={sources[message.id]}" if sources and message.id in sources else "",
+        named_status, numeric_status, named_classes, numeric_classes,
     )
 
 
