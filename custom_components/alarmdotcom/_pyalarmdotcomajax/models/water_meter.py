@@ -47,11 +47,11 @@ class WaterMeter(AdcDeviceResource[WaterMeterAttributes]):
     def __post_init__(self) -> None:
         """Initialize the resource."""
         super().__post_init__()
-        water_issues = (self.api_resource.relationships or {}).get("waterIssues")
-        if water_issues and isinstance(water_issues.meta, dict):
+        water_issues = (self.api_resource.relationships or {}).get("water_issues")
+        if water_issues and water_issues.meta is not None:
             try:
-                count = water_issues.meta.get("count")
+                count = water_issues.meta.count
                 if count is not None:
                     self.attributes.water_issues_count = max(0, int(count))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 self.attributes.water_issues_count = None

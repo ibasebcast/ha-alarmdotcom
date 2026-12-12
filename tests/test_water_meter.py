@@ -10,7 +10,7 @@ from _pyalarmdotcomajax.models.jsonapi import Resource
 from _pyalarmdotcomajax.models.water_meter import WaterMeter
 from homeassistant.const import UnitOfVolume
 
-from custom_components.alarmdotcom.sensor import AdcWaterMeterSensorEntity, WATER_METER_SENSOR_DESCRIPTIONS
+from custom_components.alarmdotcom.sensor import WATER_METER_SENSOR_DESCRIPTIONS, AdcWaterMeterSensorEntity
 
 
 def _meter(unit: int = 0, count: int = 2) -> WaterMeter:

@@ -433,9 +433,12 @@ class AdcWaterMeterSensorEntity(SensorEntity):
             self.async_write_ha_state()
             return
 
-        if isinstance(message, pyadc.ResourceEventMessage) and message.resource is not None:
-            if not isinstance(message.resource, pyadc.water_meter.WaterMeter):
-                return
+        if (
+            isinstance(message, pyadc.ResourceEventMessage)
+            and message.resource is not None
+            and not isinstance(message.resource, pyadc.water_meter.WaterMeter)
+        ):
+            return
 
         if message.topic in (
             pyadc.EventBrokerTopic.RESOURCE_ADDED,
@@ -443,10 +446,13 @@ class AdcWaterMeterSensorEntity(SensorEntity):
         ):
             self._refresh_from_meter()
             self.async_write_ha_state()
-        elif message.topic == pyadc.EventBrokerTopic.RESOURCE_DELETED:
-            if self.hub.api.water_meters.get(self.resource_id) is None and not self._removal_requested:
-                self._removal_requested = True
-                self.hass.async_create_task(self.async_remove(force_remove=True))
+        elif (
+            message.topic == pyadc.EventBrokerTopic.RESOURCE_DELETED
+            and self.hub.api.water_meters.get(self.resource_id) is None
+            and not self._removal_requested
+        ):
+            self._removal_requested = True
+            self.hass.async_create_task(self.async_remove(force_remove=True))
 
 
 class AdcRecentActivitySensor(SensorEntity):

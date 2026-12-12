@@ -300,6 +300,8 @@ class AdcEntity(Entity, Generic[AdcManagedDeviceT, AdcControllerT]):
                 self.update_state(message)
 
             self.async_write_ha_state()
-        elif message.topic == pyadc.EventBrokerTopic.RESOURCE_DELETED:
-            if self.controller.get(self.resource_id) is None:
-                self.hass.async_create_task(self.remove())
+        elif (
+            message.topic == pyadc.EventBrokerTopic.RESOURCE_DELETED
+            and self.controller.get(self.resource_id) is None
+        ):
+            self.hass.async_create_task(self.remove())
