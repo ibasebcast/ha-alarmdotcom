@@ -735,7 +735,9 @@ class AlarmBridge:
             except Exception as err:
                 # Do not log response bodies or account identifiers.
                 log.warning("Alarm.com device reconciliation failed (%s); device data may be stale.", type(err).__name__)
-                return
+                # Preserve any new request queued during this failed fetch.
+                if not self._reconcile_requested:
+                    return
 
     async def start_event_monitoring(
         self, ws_status_callback: EventBrokerCallbackT | None = None
