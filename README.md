@@ -234,9 +234,11 @@ This is a standard HA action with response data. An existing MCP connection that
 | Thermostat   | Heat, Cool, Auto, Fan                 | ✔      | ✔           | ✔           | Fan-only mode runs for the maximum duration supported by Alarm.com        |
 | Camera       | Live WebRTC stream, Snapshot          | ✔      | -           |-           | Live playback uses the bundled `custom:alarm-webrtc-card`; snapshots depend on camera support                    |
 
-Water sensors with explicit Issue/OK states appear as Problem/OK. Other water
-sensors retain the Moisture device class; an issue indicator is not a confirmed
-water leak. Classification follows the reported state rather than the device name.
+Water sensors with explicit Issue/OK states appear as Problem/OK. A Moen Flo
+inline shutoff status sensor identified by Alarm.com model 10541 also uses
+Problem/OK, including when its status is encoded as Dry/Wet. Other water sensors
+retain the Moisture device class. An issue indicator is not a confirmed water
+leak; classification uses reported metadata rather than the device name.
 Generic water events request a fresh reading for an Issue/OK sensor rather than
 guessing an alert transition.
 

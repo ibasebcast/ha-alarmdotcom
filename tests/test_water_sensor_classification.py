@@ -15,7 +15,7 @@ ResourceEventType = pyadc.websocket.messages.ResourceEventType
 RawResourceEventMessage = pyadc.websocket.client.RawResourceEventMessage
 
 
-def _water_sensor(state):
+def _water_sensor(state, *, model=None, manufacturer=None, name="Synthetic water sensor"):
     return pyadc.water_sensor.WaterSensor(api_resource=Resource.from_dict({
         "id": "synthetic-water", "type": "devices/water-sensor",
         "attributes": {
@@ -23,7 +23,7 @@ def _water_sensor(state):
             "canBeSaved": False, "canConfirmStateChange": False,
             "canReceiveCommands": False, "hasPermissionToChangeState": False,
             "remoteCommandsEnabled": False, "state": state,
-            "description": "Synthetic water sensor",
+            "description": name, "deviceModelId": model, "manufacturer": manufacturer,
         },
     }))
 
@@ -122,3 +122,52 @@ async def test_reconcile_retains_reported_desired_state_until_rest():
     await controller._base_handle_event(RawResourceEventMessage(ws_message=message))
     assert controller.get(resource.id).attributes.state == pyadc.sensor.SensorState.ISSUE
     assert controller.get(resource.id).attributes.desired_state == pyadc.sensor.SensorState.OK
+
+
+@pytest.mark.parametrize(("state", "expected"), [(0, None), (1, False), (2, True), (5, False), (6, True), (10, True), (11, False)])
+def test_known_inline_flo_status_is_problem_without_reinterpreting_state(state, expected):
+    """Known inline device metadata distinguishes status from a moisture puck."""
+    resource = _water_sensor(state, model=10541, manufacturer="Moen")
+    hub = SimpleNamespace(api=SimpleNamespace(sensors={}, water_sensors={resource.id: resource}))
+    assert binary_sensor.device_class_fn(hub, resource.id) == BinarySensorDeviceClass.PROBLEM
+    assert binary_sensor.is_on_fn(hub, resource.id) is expected
+
+
+@pytest.mark.parametrize(("model", "manufacturer", "name"), [
+    (None, "Moen", "Flo Shutoff Sensor"),
+    (None, None, "Flo Shutoff Sensor"),
+    (10507, "Qolsys", "Water sensor"),
+    (99999, "Moen", "Moen leak detector"),
+])
+def test_names_and_brand_do_not_reclassify_unknown_or_separate_leak_devices(model, manufacturer, name):
+    """Only known model identity or explicit Issue/OK status can select Problem."""
+    resource = _water_sensor(6, model=model, manufacturer=manufacturer, name=name)
+    hub = SimpleNamespace(api=SimpleNamespace(sensors={}, water_sensors={resource.id: resource}))
+    assert binary_sensor.device_class_fn(hub, resource.id) == BinarySensorDeviceClass.MOISTURE
+    assert binary_sensor.is_on_fn(hub, resource.id) is True
+
+
+async def test_inline_flo_class_survives_live_generic_water_events(hass):
+    """Generic activation/restoration retains Problem without changing state codes."""
+    resource = _water_sensor(5, model=10541)
+    bridge = SimpleNamespace(events=pyadc.EventBroker(), request_reconcile=MagicMock())
+    controller = WaterSensorController(bridge)
+    controller._resources[resource.id] = resource
+    hub = SimpleNamespace(available=True, api=SimpleNamespace(
+        sensors={}, water_sensors=controller, managed_devices={resource.id: resource}, active_system=None,
+    ))
+    entity = binary_sensor.AdcBinarySensorEntity(hub, resource.id, binary_sensor.ENTITY_DESCRIPTIONS[0])
+    entity.hass = hass
+    entity.entity_id = "binary_sensor.synthetic_inline_flo"
+    unique_id = entity.unique_id
+    for subtype, state in [(ResourceEventType.Opened, "on"), (ResourceEventType.Closed, "off")]:
+        message = MagicMock(spec=EventWSMessage)
+        message.subtype, message.full_device_id, message.device_id = subtype, resource.id, 1
+        await controller._base_handle_event(RawResourceEventMessage(ws_message=message))
+        entity.update_state(pyadc.ResourceEventMessage(topic=pyadc.EventBrokerTopic.RESOURCE_UPDATED, id=resource.id))
+        entity.async_write_ha_state()
+        actual = hass.states.get(entity.entity_id)
+        assert actual.state == state
+        assert actual.attributes["device_class"] == BinarySensorDeviceClass.PROBLEM
+        assert entity.unique_id == unique_id
+    bridge.request_reconcile.assert_not_called()
