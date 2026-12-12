@@ -45,12 +45,12 @@ def test_named_metadata_is_allowlisted(caplog, extra, status, classes):
     assert "PRIVATE" not in caplog.text
 
 
-def test_both_fields_are_visible_without_changing_current_detection_routing(caplog):
-    """Show conflicting metadata rather than inventing classification precedence."""
+def test_notification_filters_remain_visible_without_creating_detections(caplog):
+    """Retain useful metadata evidence after rejecting notification filters."""
     extra = "cnff=Human,Animal,Vehicle&category=1"
     with caplog.at_level("DEBUG", logger=camera_detection.__name__):
         camera_detection.log_camera_detection(camera_detection.DeviceActivityMessage(id="PRIVATE-DEVICE", event_type=71, extra=extra))
-    assert camera_detection.detected_objects(71, extra) == {"person", "animal", "vehicle"}
+    assert camera_detection.detected_objects(71, extra) == set()
     assert "cnff_classes=animal, person, vehicle category_classes=vehicle" in caplog.messages[0]
 
 

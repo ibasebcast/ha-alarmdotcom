@@ -234,6 +234,15 @@ This is a standard HA action with response data. An existing MCP connection that
 | Thermostat   | Heat, Cool, Auto, Fan                 | ✔      | ✔           | ✔           | Fan-only mode runs for the maximum duration supported by Alarm.com        |
 | Camera       | Live WebRTC stream, Snapshot          | ✔      | -           |-           | Live playback uses the bundled `custom:alarm-webrtc-card`; snapshots depend on camera support                    |
 
+Camera Person, Animal, Vehicle and Package detection sensors use explicit analytics
+categories or the classification attached to a recorded camera activity event.
+Notification-filter lists do not trigger detection sensors. Recorded detections
+arrive through the configured activity-history polling interval, so they can be
+delayed by polling and server processing. Each sensor exposes `last_detection_at`
+and `classification_source` to show the occurrence time and source. Startup
+history and records older than five minutes do not trigger detection pulses.
+Classification support depends on the metadata Alarm.com supplies for the event.
+
 Alarm.com reports battery data by device. **Battery** shows a percentage when the device supplies one.
 **Battery Status** shows the classification returned by Alarm.com. A status of `None` means Alarm.com
 reported its `NONE` classification, so it does not indicate a percentage or a confirmed healthy battery.
