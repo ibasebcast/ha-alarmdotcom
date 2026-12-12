@@ -33,13 +33,20 @@ class WaterSensorController(BaseController[WaterSensor]):
     _supported_resource_events = SupportedResourceEvents(events=[*WATER_SENSOR_EVENT_STATE_MAP.keys()])
 
     async def _handle_event(self, adc_resource: "AdcResourceT", message: BaseWSMessage) -> "AdcResourceT":
-        """Keep explicitly reported issue/OK semantics through generic state events."""
+        """Refresh explicit issue status rather than translating generic water events."""
         if (
             isinstance(adc_resource, WaterSensor)
             and adc_resource.attributes.state in (SensorState.ISSUE, SensorState.OK)
             and isinstance(message, EventWSMessage)
             and message.subtype in WATER_SENSOR_EVENT_STATE_MAP
         ):
-            state = SensorState.ISSUE if message.subtype == ResourceEventType.Opened else SensorState.OK
-            adc_resource.api_resource.attributes.update({ATTR_STATE: state.value, ATTR_DESIRED_STATE: state.value})
+            # These events establish water activation, not the meaning of an
+            # aggregate issue indicator. Undo the generic base-handler mapping
+            # and retain the last reported values until REST reconciles them.
+            desired = adc_resource.attributes.desired_state
+            adc_resource.api_resource.attributes.update({
+                ATTR_STATE: adc_resource.attributes.state.value,
+                ATTR_DESIRED_STATE: desired.value if desired is not None else None,
+            })
+            self._request_reconcile("water issue status event")
         return adc_resource
