@@ -107,14 +107,15 @@ async def test_generic_failure_and_authentication_keep_existing_retry_behavior()
     assert session._fetch_camera_list.await_count == 2
 
 
-async def test_real_platform_startup_shares_warning_and_preserves_detections(hass, caplog):
+@pytest.mark.parametrize("body", [{"message": "PRIVATE-SENTINEL"}, {"data": [], "error": {}}])
+async def test_real_platform_startup_shares_warning_and_preserves_detections(hass, caplog, body):
     """Run all three setup consumers against one invalid inventory response."""
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
     registry = er.async_get(hass)
     detection = registry.async_get_or_create("binary_sensor", DOMAIN, "synthetic_person_detected", config_entry=entry)
     session = AlarmCameraSession("synthetic", session=MagicMock())
-    session.get = AsyncMock(return_value=_response({"message": "PRIVATE-SENTINEL"}))
+    session.get = AsyncMock(return_value=_response(body))
     hub = SimpleNamespace(api=SimpleNamespace(
         managed_devices={}, cameras=[], lights={}, events=pyadc.EventBroker(),
         auth_controller=SimpleNamespace(has_trouble_conditions_service=False),
@@ -291,3 +292,25 @@ async def test_ambiguous_empty_error_object_without_data_is_not_a_quiet_omission
     session.get = AsyncMock(return_value=_response(body))
     result = await _camera_diagnostics(session)
     assert result["status"] == "fetch_failed"
+
+
+@pytest.mark.parametrize("error", [{}, [], 0, ""])
+async def test_falsy_malformed_error_markers_do_not_authorize_empty_cleanup(error):
+    """Only explicit null/false are harmless singular error markers."""
+    session = AlarmCameraSession("synthetic", session=MagicMock())
+    session.get = AsyncMock(return_value=_response({"data": [], "error": error}))
+    with pytest.raises(CameraInventoryResponseError):
+        await session.get_camera_list()
+    assert session._camera_list_cache is None
+
+
+async def test_generic_inventory_error_diagnostics_hide_details_and_allow_retry(caplog):
+    """Transport errors may embed signed URLs; expose only their category."""
+    session = AlarmCameraSession("synthetic", session=MagicMock())
+    session.get = AsyncMock(side_effect=[TimeoutError("PRIVATE-SENTINEL"), _response({"data": []})])
+    with caplog.at_level(logging.DEBUG):
+        result = await _camera_diagnostics(session)
+    assert result == {"status": "fetch_failed", "error": "TimeoutError"}
+    assert "PRIVATE-SENTINEL" not in caplog.text
+    assert await _camera_diagnostics(session) == {"status": "ok", "cameras": []}
+    assert session.get.await_count == 2

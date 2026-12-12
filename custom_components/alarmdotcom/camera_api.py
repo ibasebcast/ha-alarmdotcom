@@ -652,8 +652,10 @@ class AlarmCameraSession:
         if not isinstance(body, dict):
             raise CameraInventoryResponseError("invalid_document", shape)
         errors = body.get("errors")
+        error = body.get("error")
         if (errors or (errors is not None and not isinstance(errors, list))
-                or body.get("error") or ("success" in body and body["success"] is not True)):
+                or (error is not None and error is not False)
+                or ("success" in body and body["success"] is not True)):
             raise CameraInventoryResponseError("error_document", shape)
         if "data" not in body:
             # Omission is not evidence of an empty camera inventory. Accept only
@@ -662,8 +664,7 @@ class AlarmCameraSession:
             metadata_keys = {"meta", "links", "jsonapi"}
             if (200 <= resp.status < 300
                     and body.keys() <= metadata_keys | {"errors", "error", "success"}
-                    and all(isinstance(body[key], dict) for key in metadata_keys & body.keys())
-                    and ("error" not in body or body["error"] is None or body["error"] is False)):
+                    and all(isinstance(body[key], dict) for key in metadata_keys & body.keys())):
                 raise CameraInventoryNotProvided("collection_omitted", shape)
             raise CameraInventoryResponseError("missing_data", shape)
         data = body["data"]
