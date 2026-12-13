@@ -314,3 +314,29 @@ async def test_generic_inventory_error_diagnostics_hide_details_and_allow_retry(
     assert "PRIVATE-SENTINEL" not in caplog.text
     assert await _camera_diagnostics(session) == {"status": "ok", "cameras": []}
     assert session.get.await_count == 2
+
+
+@pytest.mark.parametrize("included", [[], [{"type": "synthetic", "id": "PRIVATE-SENTINEL"}]])
+async def test_no_video_provider_included_meta_envelope(included, caplog):
+    """The reported #587 shape is optional rather than an empty inventory."""
+    session = AlarmCameraSession("synthetic", session=MagicMock())
+    session.get = AsyncMock(return_value=_response({"included": included, "meta": {}}))
+    results = await asyncio.gather(*(session.get_camera_list() for _ in range(3)), return_exceptions=True)
+    assert all(isinstance(result, CameraInventoryNotProvided) for result in results)
+    diagnostics = await _camera_diagnostics(session)
+    assert diagnostics["status"] == "not_provided"
+    assert "PRIVATE-SENTINEL" not in json.dumps(diagnostics)
+    assert session.camera_inventory_complete is False
+    assert session._camera_list_cache is None
+    session.get.assert_awaited_once()
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize("included", [None, {}, "invalid", [None]])
+async def test_malformed_included_envelopes_are_not_quiet_omissions(included):
+    """Do not suppress warnings for malformed included collections."""
+    session = AlarmCameraSession("synthetic", session=MagicMock())
+    session.get = AsyncMock(return_value=_response({"included": included, "meta": {}}))
+    result = await _camera_diagnostics(session)
+    assert result["status"] == "fetch_failed"
+    assert session.camera_inventory_complete is False

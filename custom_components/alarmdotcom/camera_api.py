@@ -661,10 +661,14 @@ class AlarmCameraSession:
             # Omission is not evidence of an empty camera inventory. Accept only
             # a successful empty/metadata-only envelope as "not provided";
             # preserve known entities and keep arbitrary/error documents visible.
+            # No-video accounts may return included + meta, with no primary data.
+            # The included resources never establish an authoritative camera list.
             metadata_keys = {"meta", "links", "jsonapi"}
             if (200 <= resp.status < 300
-                    and body.keys() <= metadata_keys | {"errors", "error", "success"}
-                    and all(isinstance(body[key], dict) for key in metadata_keys & body.keys())):
+                    and body.keys() <= metadata_keys | {"included", "errors", "error", "success"}
+                    and all(isinstance(body[key], dict) for key in metadata_keys & body.keys())
+                    and ("included" not in body or (isinstance(body["included"], list)
+                         and all(isinstance(item, dict) for item in body["included"])))):
                 raise CameraInventoryNotProvided("collection_omitted", shape)
             raise CameraInventoryResponseError("missing_data", shape)
         data = body["data"]
