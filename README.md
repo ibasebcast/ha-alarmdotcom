@@ -243,6 +243,14 @@ and `classification_source` to show the occurrence time and source. Startup
 history and records older than five minutes do not trigger detection pulses.
 Classification support depends on the metadata Alarm.com supplies for the event.
 
+Water sensors with explicit Issue/OK states appear as Problem/OK. A Moen Flo
+inline shutoff status sensor identified by Alarm.com model 10541 also uses
+Problem/OK, including when its status is encoded as Dry/Wet. Other water sensors
+retain the Moisture device class. An issue indicator is not a confirmed water
+leak; classification uses reported metadata rather than the device name.
+Generic water events request a fresh reading for an Issue/OK sensor rather than
+guessing an alert transition.
+
 Alarm.com reports battery data by device. **Battery** shows a percentage when the device supplies one.
 **Battery Status** shows the classification returned by Alarm.com. A status of `None` means Alarm.com
 reported its `NONE` classification, so it does not indicate a percentage or a confirmed healthy battery.

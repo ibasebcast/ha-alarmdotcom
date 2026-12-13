@@ -232,6 +232,13 @@ def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | 
     #
 
     if isinstance(resource, pyadc.water_sensor.WaterSensor):
+        # Model 10541 identifies the inline Moen Flo shutoff, not a moisture
+        # detector puck. Its status must not assert that water is present just
+        # because the generic water-sensor resource encodes it as DRY/WET.
+        if resource.attributes.device_model_id == 10541 or resource.attributes.state in (
+            pyadc.sensor.SensorState.ISSUE, pyadc.sensor.SensorState.OK,
+        ):
+            return BinarySensorDeviceClass.PROBLEM
         return BinarySensorDeviceClass.MOISTURE
 
     #
@@ -362,6 +369,7 @@ class AdcBinarySensorEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], Binary
 
         if isinstance(message, pyadc.ResourceEventMessage):
             self._attr_is_on = self.entity_description.is_on_fn(self.hub, self.resource_id)
+            self._attr_device_class = self.entity_description.device_class_fn(self.hub, self.resource_id)
 
 @callback
 def _resource_id_from_trouble_condition(hub: AlarmHub, condition: pyadc.trouble_condition.TroubleCondition) -> str | None:
