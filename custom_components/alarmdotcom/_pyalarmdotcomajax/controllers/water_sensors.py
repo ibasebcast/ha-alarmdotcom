@@ -18,8 +18,8 @@ if TYPE_CHECKING:
 
 WATER_SENSOR_EVENT_STATE_MAP = MappingProxyType(
     {
-        ResourceEventType.Opened: SensorState.OPEN,
-        ResourceEventType.Closed: SensorState.CLOSED,
+        ResourceEventType.Opened: SensorState.WET,
+        ResourceEventType.Closed: SensorState.DRY,
     }
 )
 
@@ -28,9 +28,8 @@ WATER_SENSOR_EVENT_STATE_MAP = MappingProxyType(
 class WaterSensorController(BaseController[WaterSensor]):
     """Controller for water sensors."""
 
-    # This controller subscribed to Opened/Closed but defined neither a state
-    # map nor a _handle_event override, so every water-leak event reached
-    # _base_handle_event and was discarded with the resource unmodified.
+    # The mobile water handlers distinguish activation and restoration from
+    # contact position. Use the web enum's WET/DRY values, not mobile numbers.
     _event_state_map = WATER_SENSOR_EVENT_STATE_MAP
     _supported_resource_events = SupportedResourceEvents(events=[*WATER_SENSOR_EVENT_STATE_MAP.keys()])
 
