@@ -146,27 +146,38 @@ async def test_range_without_mode_preserves_existing_preconfiguration(mode):
     }
 
 
-async def test_real_ha_service_converts_units_once_and_honors_requested_mode(hass):
+@pytest.mark.parametrize(("requested_mode", "targets", "expected"), [
+    ("heat", {"temperature": 20}, {"desiredState": 2, "desiredHeatSetpoint": 68}),
+    ("cool", {"temperature": 25}, {"desiredState": 3, "desiredCoolSetpoint": 77}),
+    ("heat_cool", {"target_temp_low": 20, "target_temp_high": 25},
+     {"desiredState": 4, "desiredHeatSetpoint": 68, "desiredCoolSetpoint": 77}),
+])
+async def test_real_ha_service_converts_units_once_and_honors_requested_mode(hass, requested_mode, targets, expected):
     """Exercise HA's service conversion before the entity sends profile-unit JSON."""
     assert await async_setup_component(hass, "climate", {})
     entity, bridge = _entity(HVACMode.COOL)
     entity.entity_id = "climate.synthetic_thermostat"
     entity._attr_should_poll = False
-    entity._attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
+    entity._attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
     entity._attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
+    entity._attr_native_target_temperature_low = 65
+    entity._attr_native_target_temperature_high = 78
     entity._attr_native_min_temp = 45
     entity._attr_native_max_temp = 90
     if not hasattr(ClimateEntity, "native_current_temperature"):
         entity._attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
+        entity._attr_target_temperature_low = 65
+        entity._attr_target_temperature_high = 78
     entity.async_added_to_hass = AsyncMock()
     await hass.data["climate"].async_add_entities([entity])
+    assert hass.states.get(entity.entity_id) is not None
     # The fixture's metric profile sends Celsius; the entity/API use Fahrenheit.
     assert hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
     await hass.services.async_call("climate", "set_temperature", {
-        "entity_id": entity.entity_id, "temperature": 20, "hvac_mode": "heat",
+        "entity_id": entity.entity_id, "hvac_mode": requested_mode, **targets,
     }, blocking=True)
     assert [call.kwargs["json"] for call in bridge.post.await_args_list] == [
-        {"statePollOnly": False, "desiredState": 2, "desiredHeatSetpoint": 68},
+        {"statePollOnly": False, **expected},
     ]
 
 
