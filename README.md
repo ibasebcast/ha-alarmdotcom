@@ -134,6 +134,16 @@ Cameras flagged as doorbells receive a **Doorbell** event entity. Use its **ring
 
 The integration exposes daily usage, average daily usage and issue count when supplied. Combined meters and valves can share a device ID. Only confirmed gallon readings receive a volume unit.
 
+### Standalone temperature sensors
+
+Standalone `devices/remote-temperature-sensor` resources from the device catalog
+provide read-only temperature entities and humidity entities when explicitly
+supported. Temperature units follow the authenticated Alarm.com account preference,
+not the Home Assistant display unit. Catalog refreshes update readings; temperature
+notifications request a fresh catalog snapshot. Malfunctioning sensors are
+unavailable, and missing or invalid readings remain unknown. Commercial temperature
+sensor resources are not yet supported.
+
 ### TELUS SmartHome Security
 
 In **Add Integration → Alarm.com**, select **TELUS SmartHome Security** as the
