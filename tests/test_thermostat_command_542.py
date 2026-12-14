@@ -1,0 +1,133 @@
+"""Thermostat requests must honor requested mode before selecting a setpoint."""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from homeassistant.components.climate import HVACMode
+from homeassistant.exceptions import ServiceValidationError
+
+from custom_components.alarmdotcom import climate
+
+pyadc = climate.pyadc
+
+
+def _entity(current_mode):
+    bridge = SimpleNamespace(post=AsyncMock(), request_reconcile=MagicMock())
+    controller = pyadc.ThermostatController(bridge)
+    controller._resources["synthetic-thermostat"] = MagicMock()
+    entity = climate.AdcClimateEntity.__new__(climate.AdcClimateEntity)
+    entity.controller = controller
+    entity.resource_id = "synthetic-thermostat"
+    entity.entity_description = climate.ENTITY_DESCRIPTIONS[0]
+    entity._attr_hvac_mode = current_mode
+    entity._attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.HEAT_COOL]
+    return entity, bridge
+
+
+@pytest.mark.parametrize(("current", "requested", "fields", "mode", "targets"), [
+    (HVACMode.COOL, HVACMode.HEAT, {"temperature": 20}, 2, {"desiredHeatSetpoint": 20}),
+    (HVACMode.HEAT, HVACMode.COOL, {"temperature": 24}, 3, {"desiredCoolSetpoint": 24}),
+    (HVACMode.OFF, HVACMode.HEAT, {"temperature": 0}, 2, {"desiredHeatSetpoint": 0}),
+    (HVACMode.COOL, HVACMode.HEAT_COOL, {"target_temp_low": 18, "target_temp_high": 24}, 4,
+     {"desiredHeatSetpoint": 18, "desiredCoolSetpoint": 24}),
+])
+async def test_explicit_mode_reaches_actual_request_before_correct_setpoint(current, requested, fields, mode, targets):
+    """Use the requested mode even while the reported mode has not refreshed."""
+    entity, bridge = _entity(current)
+    await entity.async_set_temperature(hvac_mode=requested, **fields)
+    assert [call.kwargs["json"] for call in bridge.post.await_args_list] == [
+        {"statePollOnly": False, "desiredState": mode}, {"statePollOnly": False, **targets},
+    ]
+    assert entity.hvac_mode == current
+
+
+@pytest.mark.parametrize("fields", [
+    {"hvac_mode": HVACMode.DRY, "temperature": 20},
+    {"hvac_mode": HVACMode.HEAT_COOL, "temperature": 20},
+    {"hvac_mode": HVACMode.HEAT, "target_temp_low": 18, "target_temp_high": 24},
+    {"hvac_mode": HVACMode.HEAT_COOL, "target_temp_low": 24, "target_temp_high": 18},
+])
+async def test_invalid_combined_request_never_changes_mode_or_target(fields):
+    """Validate the entire request before sending the first device command."""
+    entity, bridge = _entity(HVACMode.COOL)
+    with pytest.raises(ServiceValidationError):
+        await entity.async_set_temperature(**fields)
+    bridge.post.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), True])
+async def test_invalid_numeric_target_never_reaches_transport(value):
+    """Non-finite and boolean targets must not become device setpoints."""
+    entity, bridge = _entity(HVACMode.HEAT)
+    with pytest.raises(ServiceValidationError):
+        await entity.async_set_temperature(temperature=value)
+    bridge.post.assert_not_awaited()
+
+
+async def test_mode_write_failure_prevents_following_setpoint():
+    """A rejected or timed-out mode request cannot be treated as a mode change."""
+    entity, bridge = _entity(HVACMode.COOL)
+    bridge.post.side_effect = TimeoutError("synthetic")
+    with pytest.raises(TimeoutError, match="synthetic"):
+        await entity.async_set_temperature(hvac_mode=HVACMode.HEAT, temperature=20)
+    assert bridge.post.await_count == 1
+    bridge.request_reconcile.assert_not_called()
+    assert entity.hvac_mode == HVACMode.COOL
+
+
+@pytest.mark.parametrize(("mode", "value", "key"), [
+    (HVACMode.HEAT, 20.5, "desiredHeatSetpoint"),
+    (HVACMode.COOL, 75.5, "desiredCoolSetpoint"),
+])
+async def test_single_target_without_mode_keeps_existing_request(mode, value, key):
+    """Preserve current-mode requests and the supplied profile-unit value."""
+    entity, bridge = _entity(mode)
+    await entity.async_set_temperature(temperature=value)
+    bridge.post.assert_awaited_once()
+    assert bridge.post.await_args.kwargs["json"] == {"statePollOnly": False, key: value}
+
+
+async def test_explicit_mode_must_be_supported_by_device():
+    """A valid HA mode is still invalid if this device does not offer it."""
+    entity, bridge = _entity(HVACMode.COOL)
+    entity._attr_hvac_modes = [HVACMode.COOL]
+    with pytest.raises(ServiceValidationError, match="not supported"):
+        await entity.async_set_temperature(hvac_mode=HVACMode.HEAT, temperature=20)
+    bridge.post.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), True])
+async def test_controller_rejects_invalid_target_even_without_ha_entity(value):
+    """Direct/CLI callers must not bypass transport-level numeric validation."""
+    entity, bridge = _entity(HVACMode.HEAT)
+    with pytest.raises(ValueError, match="finite"):
+        await entity.controller.set_state(entity.resource_id, heat_setpoint=value)
+    bridge.post.assert_not_awaited()
+    bridge.request_reconcile.assert_not_called()
+
+
+@pytest.mark.parametrize(("heat", "cool"), [(20, 20), (25, 20)])
+async def test_controller_rejects_invalid_range(heat, cool):
+    """The controller cannot send an inverted or zero-width auto range."""
+    entity, bridge = _entity(HVACMode.HEAT_COOL)
+    with pytest.raises(ValueError, match="lower"):
+        await entity.controller.set_state(entity.resource_id, heat_setpoint=heat, cool_setpoint=cool)
+    bridge.post.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("requested", "durations", "indefinite", "fan", "duration"), [
+    ("on", [1, 2, 3, 24], False, 1, 1),
+    ("auto", [1, 2, 3, 24], False, 0, 0),
+    ("on", [], True, 1, 0),
+])
+async def test_working_fan_payload_path_with_real_capability_property(requested, durations, indefinite, fan, duration):
+    """Compare the working fork's fields while preserving beta duration policy."""
+    entity, bridge = _entity(HVACMode.HEAT)
+    resource = pyadc.thermostat.Thermostat.__new__(pyadc.thermostat.Thermostat)
+    resource.attributes = SimpleNamespace(supported_fan_durations=durations, supports_indefinite_fan_on=indefinite)
+    entity.controller._resources[entity.resource_id] = resource
+    await entity.async_set_fan_mode(requested)
+    bridge.post.assert_awaited_once()
+    assert bridge.post.await_args.kwargs["json"] == {
+        "statePollOnly": False, "desiredFanMode": fan, "desiredFanDuration": duration,
+    }

@@ -2,6 +2,7 @@
 
 
 import logging
+import math
 from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
@@ -145,6 +146,12 @@ class ThermostatController(BaseController[Thermostat]):
             raise ValueError("At least one attribute must be provided.")
         if set_count > 1 and not ({cool_setpoint, heat_setpoint} != {None} and state is None and fan_mode is None and schedule_mode is None):
             raise ValueError("Only one attribute can be set at a time, except heat and cool setpoints may be updated together.")
+
+        for target in (heat_setpoint, cool_setpoint):
+            if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target)):
+                raise ValueError("Thermostat setpoints must be finite numbers.")
+        if heat_setpoint is not None and cool_setpoint is not None and heat_setpoint >= cool_setpoint:
+            raise ValueError("The heating setpoint must be lower than the cooling setpoint.")
 
         msg_body: dict[str, Any] = {}
 
