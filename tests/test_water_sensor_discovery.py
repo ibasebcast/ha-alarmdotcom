@@ -1,7 +1,9 @@
 """Advertised water sensors must not depend on catalog inclusion."""
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.alarmdotcom import binary_sensor
@@ -90,4 +92,84 @@ async def test_catalog_only_water_detector_is_preserved():
                       return_value=[bridge.water_sensors]):
         await bridge.fetch_full_state()
     assert bridge.water_sensors.get("unit-water") is not None
-    bridge.get.assert_awaited_once_with(pyadc.base.ResourceType.WATER_SENSOR, "unit-water")
+    bridge.get.assert_not_awaited()
+
+
+async def test_complete_advertised_catalog_does_not_request_direct_endpoint():
+    """Do not require providers with valid catalog data to support a second read."""
+    bridge = _bridge(["unit-water"])
+    bridge._device_catalogs._included_resources = [bridge.get.return_value.data]
+    with patch.object(pyadc.AlarmBridge, "resource_controllers", new_callable=PropertyMock,
+                      return_value=[bridge.water_sensors]):
+        await bridge.fetch_full_state()
+    assert bridge.water_sensors.get("unit-water") is not None
+    bridge.get.assert_not_awaited()
+
+
+async def test_later_catalog_delivery_still_updates_water_detector():
+    """Keep the catalog subscription and fresh readings after initial setup."""
+    bridge = _bridge(["unit-water"])
+    await bridge.water_sensors.initialize(target_device_ids=["unit-water"])
+    assert bridge.get.await_count == 1
+    resource = bridge.get.return_value.data
+    resource.attributes["state"] = 6
+    for receiver in bridge._device_catalogs._api_data_receivers[pyadc.base.ResourceType.WATER_SENSOR]:
+        await receiver([resource])
+    assert bridge.water_sensors.get("unit-water").attributes.state == pyadc.sensor.SensorState.WET
+    assert bridge.get.await_count == 1
+
+
+async def test_initial_empty_catalog_delivery_is_awaited():
+    """Subscribers must finish initialization before platform setup can proceed."""
+    bridge = _bridge([])
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def receive(resources):
+        assert resources == []
+        entered.set()
+        await release.wait()
+    task = asyncio.create_task(bridge._device_catalogs.subcontroller_data_subscribe(
+        [pyadc.base.ResourceType.WATER_SENSOR], receive,
+    ))
+    await entered.wait()
+    assert not task.done()
+    release.set()
+    unsubscribe = await task
+    unsubscribe()
+
+
+async def test_failed_initial_fallback_can_retry_without_stale_subscription():
+    """An initial read failure must not leave a controller stuck as initialized."""
+    bridge = _bridge(["unit-water"])
+    response = bridge.get.return_value
+    bridge.get.side_effect = TimeoutError("synthetic")
+    with pytest.raises(TimeoutError, match="synthetic"):
+        await bridge.water_sensors.initialize(target_device_ids=["unit-water"])
+    assert not bridge.water_sensors.initialized
+    assert not bridge._device_catalogs._api_data_receivers[pyadc.base.ResourceType.WATER_SENSOR]
+    bridge.get.side_effect = None
+    bridge.get.return_value = response
+    await bridge.water_sensors.initialize(target_device_ids=["unit-water"])
+    assert bridge.water_sensors.get("unit-water") is not None
+    assert len(bridge._device_catalogs._api_data_receivers[pyadc.base.ResourceType.WATER_SENSOR]) == 1
+
+
+async def test_cancelled_initial_fallback_releases_subscription_for_retry():
+    """Cancellation must not leave a half-initialized catalog subscriber behind."""
+    bridge = _bridge(["unit-water"])
+    entered = asyncio.Event()
+    async def blocked_get(*_args, **_kwargs):
+        entered.set()
+        await asyncio.Future()
+    response = bridge.get.return_value
+    bridge.get.side_effect = blocked_get
+    task = asyncio.create_task(bridge.water_sensors.initialize(target_device_ids=["unit-water"]))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not bridge.water_sensors.initialized
+    assert not bridge._device_catalogs._api_data_receivers[pyadc.base.ResourceType.WATER_SENSOR]
+    bridge.get.side_effect = None
+    bridge.get.return_value = response
+    await bridge.water_sensors.initialize(target_device_ids=["unit-water"])
+    assert bridge.water_sensors.get("unit-water") is not None
