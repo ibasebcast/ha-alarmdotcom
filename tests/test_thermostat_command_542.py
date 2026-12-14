@@ -33,12 +33,12 @@ def _entity(current_mode):
     (HVACMode.COOL, HVACMode.HEAT_COOL, {"target_temp_low": 18, "target_temp_high": 24}, 4,
      {"desiredHeatSetpoint": 18, "desiredCoolSetpoint": 24}),
 ])
-async def test_explicit_mode_reaches_actual_request_before_correct_setpoint(current, requested, fields, mode, targets):
+async def test_explicit_mode_and_correct_target_share_one_request(current, requested, fields, mode, targets):
     """Use the requested mode even while the reported mode has not refreshed."""
     entity, bridge = _entity(current)
     await entity.async_set_temperature(hvac_mode=requested, **fields)
     assert [call.kwargs["json"] for call in bridge.post.await_args_list] == [
-        {"statePollOnly": False, "desiredState": mode}, {"statePollOnly": False, **targets},
+        {"statePollOnly": False, "desiredState": mode, **targets},
     ]
     assert entity.hvac_mode == current
 
@@ -66,8 +66,8 @@ async def test_invalid_numeric_target_never_reaches_transport(value):
     bridge.post.assert_not_awaited()
 
 
-async def test_mode_write_failure_prevents_following_setpoint():
-    """A rejected or timed-out mode request cannot be treated as a mode change."""
+async def test_combined_request_failure_does_not_send_followup_commands():
+    """A failed combined request cannot trigger follow-up writes or optimistic state."""
     entity, bridge = _entity(HVACMode.COOL)
     bridge.post.side_effect = TimeoutError("synthetic")
     with pytest.raises(TimeoutError, match="synthetic"):
@@ -166,17 +166,29 @@ async def test_real_ha_service_converts_units_once_and_honors_requested_mode(has
         "entity_id": entity.entity_id, "temperature": 20, "hvac_mode": "heat",
     }, blocking=True)
     assert [call.kwargs["json"] for call in bridge.post.await_args_list] == [
-        {"statePollOnly": False, "desiredState": 2},
-        {"statePollOnly": False, "desiredHeatSetpoint": 68},
+        {"statePollOnly": False, "desiredState": 2, "desiredHeatSetpoint": 68},
     ]
 
 
-async def test_target_failure_after_mode_write_is_reported_without_rollback():
-    """A second-request failure must remain visible without another device command."""
+async def test_combined_request_has_no_separate_target_or_rollback_write():
+    """Mode and target must leave the client together, in exactly one request."""
     entity, bridge = _entity(HVACMode.COOL)
-    bridge.post.side_effect = [None, TimeoutError("synthetic-target")]
-    with pytest.raises(TimeoutError, match="synthetic-target"):
-        await entity.async_set_temperature(hvac_mode=HVACMode.HEAT, temperature=20)
-    assert bridge.post.await_count == 2
+    bridge.post.side_effect = [None, AssertionError("unexpected follow-up request")]
+    await entity.async_set_temperature(hvac_mode=HVACMode.HEAT, temperature=20)
+    assert bridge.post.await_count == 1
     assert bridge.request_reconcile.call_count == 1
     assert entity.hvac_mode == HVACMode.COOL
+
+
+@pytest.mark.parametrize("other", ["fan", "schedule"])
+async def test_combined_mode_and_targets_do_not_allow_other_command_groups(other):
+    """Allow the supported mode/target group without enabling unrelated mixtures."""
+    entity, bridge = _entity(HVACMode.HEAT)
+    fields = {"state": pyadc.thermostat.ThermostatState.HEAT, "heat_setpoint": 20}
+    if other == "fan":
+        fields.update(fan_mode=pyadc.thermostat.ThermostatFanMode.ON, fan_mode_duration=0)
+    else:
+        fields.update(schedule_mode=pyadc.thermostat.ThermostatScheduleMode.SCHEDULED)
+    with pytest.raises(ValueError, match="cannot be mixed"):
+        await entity.controller.set_state(entity.resource_id, **fields)
+    bridge.post.assert_not_awaited()

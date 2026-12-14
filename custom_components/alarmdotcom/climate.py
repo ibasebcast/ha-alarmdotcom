@@ -37,6 +37,14 @@ PRESET_MANUAL_MODE = "manual_mode"
 PRESET_SCHEDULE_MODE = "schedule_mode"
 PRESET_SMART_MODE = "smart_mode"
 
+_HVAC_MODE_STATES = {
+    HVACMode.OFF: pyadc.thermostat.ThermostatState.OFF,
+    HVACMode.HEAT: pyadc.thermostat.ThermostatState.HEAT,
+    HVACMode.COOL: pyadc.thermostat.ThermostatState.COOL,
+    HVACMode.HEAT_COOL: pyadc.thermostat.ThermostatState.AUTO,
+}
+
+
 # Entities are updated via push (websocket events), not per-entity polling -
 # PARALLEL_UPDATES has no effect on update frequency here, but setting it
 # to 0 is still the correct, explicit signal for a push-based integration.
@@ -283,17 +291,10 @@ async def set_hvac_mode_fn(
 ) -> None:
     """Set the HVAC mode."""
 
-    state_map = {
-        HVACMode.OFF: pyadc.thermostat.ThermostatState.OFF,
-        HVACMode.HEAT: pyadc.thermostat.ThermostatState.HEAT,
-        HVACMode.COOL: pyadc.thermostat.ThermostatState.COOL,
-        HVACMode.HEAT_COOL: pyadc.thermostat.ThermostatState.AUTO,
-    }
-
     # `is not None`, not truthiness: these are IntEnum members, so a mode whose
     # value is 0 is falsy. ThermostatState.OFF is 1 today, but the same test one
     # function below silently dropped every "auto" fan request (see #99).
-    requested_hvac_mode = state_map.get(hvac_mode)
+    requested_hvac_mode = _HVAC_MODE_STATES.get(hvac_mode)
     if requested_hvac_mode is not None:
         await controller.set_state(thermostat_id, state=requested_hvac_mode)
 
@@ -371,9 +372,21 @@ async def set_temperature_fn(
     *,
     target_temp_high: float | None = None,
     target_temp_low: float | None = None,
+    requested_hvac_mode: HVACMode | None = None,
 ) -> None:
-    """Set the validated target temperature using the intended HVAC mode."""
-    heat, cool = _temperature_targets(target_temp, current_hvac_mode, target_temp_high, target_temp_low)
+    """Submit explicit mode and validated targets in one web command."""
+    effective_mode = current_hvac_mode if requested_hvac_mode is None else requested_hvac_mode
+    if requested_hvac_mode is not None and requested_hvac_mode != HVACMode.HEAT_COOL and (
+        target_temp_high is not None or target_temp_low is not None
+    ):
+        raise ServiceValidationError("Select Heat/Cool when requesting a mode with a temperature range.")
+    heat, cool = _temperature_targets(target_temp, effective_mode, target_temp_high, target_temp_low)
+    if requested_hvac_mode is not None:
+        state = _HVAC_MODE_STATES.get(requested_hvac_mode)
+        if state is None:
+            raise ServiceValidationError("The requested HVAC mode cannot be combined with a temperature target.")
+        await controller.set_state(thermostat_id, state=state, heat_setpoint=heat, cool_setpoint=cool)
+        return
     if heat is not None and cool is not None:
         await controller.set_state(thermostat_id, heat_setpoint=heat, cool_setpoint=cool)
     elif heat is not None:
@@ -394,8 +407,9 @@ class TemperatureSetter(Protocol):
         *,
         target_temp_high: float | None,
         target_temp_low: float | None,
+        requested_hvac_mode: HVACMode | None = None,
     ) -> None:
-        """Apply one target or a range."""
+        """Apply targets with an optional requested mode in the same command."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -551,27 +565,16 @@ class AdcClimateEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], ClimateEnti
         self,
         **kwargs: Any,
     ) -> None:
-        """Validate targets, apply an explicit mode, then write its setpoint."""
+        """Validate mode/targets and submit them together without an intermediate mode write."""
         requested_mode = kwargs.get("hvac_mode")
-        effective_mode = self.hvac_mode if requested_mode is None else requested_mode
         if requested_mode is not None and requested_mode not in (self.hvac_modes or []):
             raise ServiceValidationError("The requested HVAC mode is not supported by this thermostat.")
-        if (
-            requested_mode is not None and requested_mode != HVACMode.HEAT_COOL
-            and (kwargs.get("target_temp_high") is not None or kwargs.get("target_temp_low") is not None)
-        ):
-            raise ServiceValidationError("Select Heat/Cool when requesting a mode with a temperature range.")
-        _temperature_targets(
-            kwargs.get("temperature"), effective_mode,
-            kwargs.get("target_temp_high"), kwargs.get("target_temp_low"),
-        )
-        if requested_mode is not None:
-            await self.async_set_hvac_mode(requested_mode)
         await self.entity_description.set_temperature_fn(
             self.controller,
             self.resource_id,
             kwargs.get("temperature"),  # HA sends ATTR_TEMPERATURE = "temperature"
-            effective_mode,
+            self.hvac_mode,
             target_temp_high=kwargs.get("target_temp_high"),
             target_temp_low=kwargs.get("target_temp_low"),
+            requested_hvac_mode=requested_mode,
         )
