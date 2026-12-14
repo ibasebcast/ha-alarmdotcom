@@ -3,8 +3,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from homeassistant.components.climate import HVACMode
+from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
+from homeassistant.const import UnitOfTemperature
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.setup import async_setup_component
 
 from custom_components.alarmdotcom import climate
 
@@ -131,3 +133,50 @@ async def test_working_fan_payload_path_with_real_capability_property(requested,
     assert bridge.post.await_args.kwargs["json"] == {
         "statePollOnly": False, "desiredFanMode": fan, "desiredFanDuration": duration,
     }
+
+
+@pytest.mark.parametrize("mode", [HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF])
+async def test_range_without_mode_preserves_existing_preconfiguration(mode):
+    """A paired target update must not require or imply an HVAC mode change."""
+    entity, bridge = _entity(mode)
+    await entity.async_set_temperature(target_temp_low=18, target_temp_high=24)
+    bridge.post.assert_awaited_once()
+    assert bridge.post.await_args.kwargs["json"] == {
+        "statePollOnly": False, "desiredHeatSetpoint": 18, "desiredCoolSetpoint": 24,
+    }
+
+
+async def test_real_ha_service_converts_units_once_and_honors_requested_mode(hass):
+    """Exercise HA's service conversion before the entity sends profile-unit JSON."""
+    assert await async_setup_component(hass, "climate", {})
+    entity, bridge = _entity(HVACMode.COOL)
+    entity.entity_id = "climate.synthetic_thermostat"
+    entity._attr_should_poll = False
+    entity._attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
+    entity._attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
+    entity._attr_native_min_temp = 45
+    entity._attr_native_max_temp = 90
+    if not hasattr(ClimateEntity, "native_current_temperature"):
+        entity._attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
+    entity.async_added_to_hass = AsyncMock()
+    await hass.data["climate"].async_add_entities([entity])
+    # The fixture's metric profile sends Celsius; the entity/API use Fahrenheit.
+    assert hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
+    await hass.services.async_call("climate", "set_temperature", {
+        "entity_id": entity.entity_id, "temperature": 20, "hvac_mode": "heat",
+    }, blocking=True)
+    assert [call.kwargs["json"] for call in bridge.post.await_args_list] == [
+        {"statePollOnly": False, "desiredState": 2},
+        {"statePollOnly": False, "desiredHeatSetpoint": 68},
+    ]
+
+
+async def test_target_failure_after_mode_write_is_reported_without_rollback():
+    """A second-request failure must remain visible without another device command."""
+    entity, bridge = _entity(HVACMode.COOL)
+    bridge.post.side_effect = [None, TimeoutError("synthetic-target")]
+    with pytest.raises(TimeoutError, match="synthetic-target"):
+        await entity.async_set_temperature(hvac_mode=HVACMode.HEAT, temperature=20)
+    assert bridge.post.await_count == 2
+    assert bridge.request_reconcile.call_count == 1
+    assert entity.hvac_mode == HVACMode.COOL

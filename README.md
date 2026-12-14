@@ -252,8 +252,9 @@ Generic water events request a fresh reading for an Issue/OK sensor rather than
 guessing an alert transition.
 
 Temperature actions with an explicit `hvac_mode` apply that mode before its
-setpoint. Use a single target for Heat or Cool, or both low/high targets for
-Heat/Cool. Invalid combinations are rejected before changing the mode.
+setpoint. When also selecting a mode, use a single target for Heat or Cool, or
+both low/high targets for Heat/Cool. Invalid combinations are rejected before
+changing the mode. Paired target updates without a mode keep the current mode.
 
 Alarm.com reports battery data by device. **Battery** shows a percentage when the device supplies one.
 **Battery Status** shows the classification returned by Alarm.com. A status of `None` means Alarm.com

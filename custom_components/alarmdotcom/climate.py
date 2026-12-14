@@ -352,8 +352,6 @@ def _temperature_targets(
     if target_temp_high is not None or target_temp_low is not None:
         if target_temp is not None or target_temp_high is None or target_temp_low is None:
             raise ServiceValidationError("Provide both temperature limits without a single setpoint.")
-        if current_hvac_mode not in (None, HVACMode.HEAT_COOL):
-            raise ServiceValidationError("Select Heat/Cool for a temperature range.")
         if target_temp_low >= target_temp_high:
             raise ServiceValidationError("The heating target must be lower than the cooling target.")
         return target_temp_low, target_temp_high
@@ -558,6 +556,11 @@ class AdcClimateEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], ClimateEnti
         effective_mode = self.hvac_mode if requested_mode is None else requested_mode
         if requested_mode is not None and requested_mode not in (self.hvac_modes or []):
             raise ServiceValidationError("The requested HVAC mode is not supported by this thermostat.")
+        if (
+            requested_mode is not None and requested_mode != HVACMode.HEAT_COOL
+            and (kwargs.get("target_temp_high") is not None or kwargs.get("target_temp_low") is not None)
+        ):
+            raise ServiceValidationError("Select Heat/Cool when requesting a mode with a temperature range.")
         _temperature_targets(
             kwargs.get("temperature"), effective_mode,
             kwargs.get("target_temp_high"), kwargs.get("target_temp_low"),
