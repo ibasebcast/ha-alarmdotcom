@@ -294,7 +294,9 @@ class AlarmBridge:
         self._partitions = PartitionController(self, self._device_catalogs)
         self._sensors = SensorController(self, self._device_catalogs)
         self._thermostats = ThermostatController(self, self._device_catalogs)
-        self._water_sensors = WaterSensorController(self, self._device_catalogs)
+        # System-advertised water detectors can be omitted from catalog includes.
+        # Use their existing direct endpoint, scoped to the discovered IDs.
+        self._water_sensors = WaterSensorController(self)
         # Some catalogs omit valve resources even though system relationships advertise them.
         # Fetch only the discovered valve IDs directly, as for image sensors (#178).
         self._water_valves = WaterValveController(self)
@@ -549,6 +551,19 @@ class AlarmBridge:
                                 device_ids_by_type.setdefault(
                                     type(controller), []
                                 ).append(resource_identifier.id)
+
+        # Water detectors may be advertised by either inventory source.
+        # Preserve catalog-only devices while allowing a direct read when the
+        # system advertises one omitted from the catalog's included data.
+        water_ids = set(device_ids_by_type.get(type(self._water_sensors), []))
+        for catalog in self._device_catalogs.items:
+            for relationship in (catalog.api_resource.relationships or {}).values():
+                water_ids.update(item.id for item in relationship.data_list if item.type == ResourceType.WATER_SENSOR)
+        water_ids.update(
+            item.id for item in self._device_catalogs._included_resources  # noqa: SLF001
+            if item.type == ResourceType.WATER_SENSOR
+        )
+        device_ids_by_type[type(self._water_sensors)] = sorted(water_ids)
 
         log.debug("Discovered device IDs by type: %s", device_ids_by_type)
 
