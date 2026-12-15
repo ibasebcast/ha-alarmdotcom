@@ -236,7 +236,7 @@ This is a standard HA action with response data. An existing MCP connection that
 | Light        | On / Off / Brightness                 | ✔      | ✔           | ✔           |                                                                           |
 | Lock         | Lock, Unlock                          | ✔      | ✔           | ✔           |                                                                           |
 | Sensor       | None                                  | ✔      | ✔           | ✔           | Updates depend on the device events reported by Alarm.com |
-| Thermostat   | Heat, Cool, Auto, Fan                 | ✔      | ✔           | ✔           | Fan-only mode runs for the maximum duration supported by Alarm.com        |
+| Thermostat   | Heat, Cool, Auto, Fan                 | ✔      | ✔           | ✔           | Fan On uses a duration supported by the device        |
 | Camera       | Live WebRTC stream, Snapshot          | ✔      | -           |-           | Live playback uses the bundled `custom:alarm-webrtc-card`; snapshots depend on camera support                    |
 
 Camera Person, Animal, Vehicle and Package detection sensors use explicit analytics
@@ -255,6 +255,11 @@ retain the Moisture device class. An issue indicator is not a confirmed water
 leak; classification uses reported metadata rather than the device name.
 Generic water events request a fresh reading for an Issue/OK sensor rather than
 guessing an alert transition.
+
+Temperature actions with an explicit `hvac_mode` submit that mode and its
+setpoint together in one request. When also selecting a mode, use a single target for Heat or Cool, or
+both low/high targets for Heat/Cool. Invalid combinations are rejected before
+changing the mode. Paired target updates without a mode keep the current mode.
 
 Alarm.com reports battery data by device. **Battery** shows a percentage when the device supplies one.
 **Battery Status** shows the classification returned by Alarm.com. A status of `None` means Alarm.com
