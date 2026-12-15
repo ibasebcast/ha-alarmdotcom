@@ -53,6 +53,11 @@ Because this integration communicates with Alarm.com cloud services, functionali
 
 # Installation and Setup
 
+Keep one enabled Alarm.com configuration entry per physical system. A second
+entry for the same system is stopped before platform setup because the devices
+share unique IDs. Different systems can use separate entries. Existing duplicate
+entries are not removed automatically; retain the intended entry and its entities.
+
 ## Installation
 
 **Stable release:** [Latest published release](https://github.com/ibasebcast/ha-alarmdotcom/releases/latest). See the [changelog](CHANGELOG.md) for earlier releases.

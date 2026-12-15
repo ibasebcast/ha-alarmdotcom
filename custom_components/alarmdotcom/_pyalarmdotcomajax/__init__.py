@@ -550,6 +550,19 @@ class AlarmBridge:
                                     type(controller), []
                                 ).append(resource_identifier.id)
 
+        # Water detectors may be advertised by either inventory source.
+        # Preserve catalog-only devices while allowing a direct read when the
+        # system advertises one omitted from the catalog's included data.
+        water_ids = set(device_ids_by_type.get(type(self._water_sensors), []))
+        for catalog in self._device_catalogs.items:
+            for relationship in (catalog.api_resource.relationships or {}).values():
+                water_ids.update(item.id for item in relationship.data_list if item.type == ResourceType.WATER_SENSOR)
+        water_ids.update(
+            item.id for item in self._device_catalogs._included_resources  # noqa: SLF001
+            if item.type == ResourceType.WATER_SENSOR
+        )
+        device_ids_by_type[type(self._water_sensors)] = sorted(water_ids)
+
         log.debug("Discovered device IDs by type: %s", device_ids_by_type)
 
         # 3. Initialize device controllers with discovered device IDs (or empty list)
