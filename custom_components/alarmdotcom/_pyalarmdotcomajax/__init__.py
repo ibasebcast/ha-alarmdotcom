@@ -46,6 +46,7 @@ from _pyalarmdotcomajax.controllers.locks import LockController
 from _pyalarmdotcomajax.controllers.partitions import PartitionController
 from _pyalarmdotcomajax.controllers.sensors import SensorController
 from _pyalarmdotcomajax.controllers.systems import SystemController
+from _pyalarmdotcomajax.controllers.temperature_sensors import RemoteTemperatureSensorController
 from _pyalarmdotcomajax.controllers.thermostats import ThermostatController
 from _pyalarmdotcomajax.controllers.trouble_conditions import TroubleConditionController
 from _pyalarmdotcomajax.controllers.users import (
@@ -89,6 +90,7 @@ from _pyalarmdotcomajax.models import (
     light,
     lock,
     partition,
+    remote_temperature_sensor,
     sensor,
     system,
     thermostat,
@@ -166,9 +168,10 @@ __all__: tuple[str, ...] = (  # noqa: RUF022
     "user",
     "water_meter",
     "water_sensor",
+    "remote_temperature_sensor",
     "water_valve",
     # controllers
-    "AdcControllerT",
+    "RemoteTemperatureSensorController",    "AdcControllerT",
 )
 T = TypeVar("T", bound=JsonApiBaseElement)
 
@@ -294,6 +297,7 @@ class AlarmBridge:
         self._partitions = PartitionController(self, self._device_catalogs)
         self._sensors = SensorController(self, self._device_catalogs)
         self._thermostats = ThermostatController(self, self._device_catalogs)
+        self._remote_temperature_sensors = RemoteTemperatureSensorController(self, self._device_catalogs)
         self._water_sensors = WaterSensorController(self, self._device_catalogs)
         # Some catalogs omit valve resources even though system relationships advertise them.
         # Fetch only the discovered valve IDs directly, as for image sensors (#178).
@@ -847,6 +851,11 @@ class AlarmBridge:
     def systems(self) -> SystemController:
         """Get the system controller."""
         return self._systems
+
+    @property
+    def remote_temperature_sensors(self) -> RemoteTemperatureSensorController:
+        """Get the read-only remote temperature sensor controller."""
+        return self._remote_temperature_sensors
 
     @property
     def thermostats(self) -> ThermostatController:
