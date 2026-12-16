@@ -998,7 +998,7 @@ class AlarmBridge:
     async def close(self) -> None:
         """Close connection and cleanup."""
 
-        self._ws_controller.stop()
+        await self._ws_controller.async_stop()
         self._partitions.cancel_state_rechecks()
 
         if self._reconcile_task is not None and not self._reconcile_task.done():
