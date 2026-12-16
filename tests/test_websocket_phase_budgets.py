@@ -4,6 +4,9 @@ import custom_components.alarmdotcom  # noqa: F401
 
 import asyncio
 import contextlib
+import base64
+import hashlib
+import logging
 import socket
 import time
 from types import SimpleNamespace
@@ -164,3 +167,121 @@ async def test_ha_socket_session_borrows_actual_ha_connector(hass, monkeypatch):
         assert not from_factory.connector.closed
     finally:
         from_factory.detach()
+
+
+@pytest.mark.parametrize("kind", ["base", "ha"])
+@pytest.mark.parametrize("state", ["missing", "closed"])
+async def test_no_socket_client_is_created_from_unavailable_account_session(hass, monkeypatch, kind, state):
+    """Reject an unavailable owner before borrowing any connection resources."""
+    bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge._websession = None if state == "missing" else MagicMock(closed=True)
+    create = MagicMock(side_effect=AssertionError("No client should be created"))
+    if kind == "base":
+        monkeypatch.setattr(library.aiohttp, "ClientSession", create)
+    else:
+        monkeypatch.setattr(hub_module, "async_create_clientsession", create)
+    with pytest.raises(library.NotInitialized):
+        async with bridge.ws_connect("wss://synthetic.invalid/"):
+            pass
+    create.assert_not_called()
+
+
+@pytest.mark.enable_socket
+async def test_one_socket_cleanup_preserves_another_and_logs_no_stream_data(hass, caplog):
+    """Close one borrowed client without disrupting another or tracing payloads."""
+    secret = "synthetic-private-stream-payload"
+
+    async def echo(request):
+        response = web.WebSocketResponse()
+        await response.prepare(request)
+        async for message in response:
+            if message.type == aiohttp.WSMsgType.TEXT:
+                await response.send_str(message.data)
+        return response
+
+    async def health(request):
+        return web.Response(text="healthy")
+
+    app = web.Application()
+    app.router.add_get("/socket", echo)
+    app.router.add_get("/health", health)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    source = hub_module.async_create_clientsession(hass, connector_owner=False)
+    bridge = hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge._websession = source
+    logger = "custom_components.alarmdotcom.websocket_timing"
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        base = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        with caplog.at_level(logging.DEBUG, logger=logger):
+            # Isolate connector ownership here. Direct aiohttp 3.14.5 can
+            # recreate a heartbeat timer during graceful close; that behavior
+            # reproduces without this bridge. Heartbeat passthrough is tested
+            # separately, and production heartbeat settings are unchanged.
+            async with bridge.ws_connect(base + "/socket?auth=" + secret, heartbeat=None) as second:
+                async with bridge.ws_connect(base + "/socket?auth=" + secret, heartbeat=None) as first:
+                    await first.send_str("first")
+                    assert await first.receive_str() == "first"
+                assert not second.closed
+                before_payload = len([record for record in caplog.records if record.name == logger])
+                await second.send_str(secret)
+                assert await second.receive_str() == secret
+                async with source.get(base + "/health") as response:
+                    assert await response.text() == "healthy"
+                assert len([record for record in caplog.records if record.name == logger]) == before_payload
+        assert not source.closed
+        output = "\n".join(record.getMessage() for record in caplog.records if record.name == logger)
+        assert secret not in output
+        assert "127.0.0.1" not in output
+        assert "auth=" not in output
+        assert output.count("outcome=connected") == 2
+    finally:
+        source.detach()
+        await runner.cleanup()
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize("kind", ["base", "ha"])
+async def test_upgrade_read_budget_is_inactivity_not_total_time(hass, monkeypatch, kind):
+    """Allow a progressing upgrade to exceed the read budget in total."""
+    for module in [library, hub_module]:
+        monkeypatch.setattr(module, "WS_CONNECT_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(module, "WS_UPGRADE_READ_TIMEOUT_S", 0.3)
+    finished = asyncio.Event()
+
+    async def gradual_upgrade(reader, writer):
+        try:
+            request = await reader.readuntil(b"\r\n\r\n")
+            key_line = next(line for line in request.split(b"\r\n") if line.lower().startswith(b"sec-websocket-key:"))
+            key = key_line.split(b":", 1)[1].strip()
+            digest = hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11", usedforsecurity=False).digest()
+            accept = base64.b64encode(digest)
+            writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n")
+            await writer.drain()
+            await asyncio.sleep(0.2)
+            writer.write(b"Connection: Upgrade\r\n")
+            await writer.drain()
+            await asyncio.sleep(0.2)
+            writer.write(b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            await writer.drain()
+            await reader.read(1024)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            finished.set()
+
+    server = await asyncio.start_server(gradual_upgrade, "127.0.0.1", 0)
+    source = hub_module.async_create_clientsession(hass, connector_owner=False)
+    bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge._websession = source
+    try:
+        started = time.monotonic()
+        async with asyncio.timeout(2), bridge.ws_connect(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/", heartbeat=None):
+            assert time.monotonic() - started > 0.3
+        await asyncio.wait_for(finished.wait(), timeout=2)
+        assert not source.closed
+    finally:
+        source.detach()
+        server.close()
+        await server.wait_closed()
