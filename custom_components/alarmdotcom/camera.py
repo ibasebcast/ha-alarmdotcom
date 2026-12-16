@@ -192,6 +192,8 @@ class AlarmDotComCamera(Camera):
                 config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport)
 
             except aiohttp.ClientResponseError as err:
+                if stream_generation != self._stream_generation:
+                    return
                 if err.status in (401, 403):
                     _LOGGER.info(
                         "WebRTC auth failure for camera %s (HTTP %s), checking authentication.",
@@ -215,9 +217,13 @@ class AlarmDotComCamera(Camera):
                                 login_generation
                             )
 
+                        if stream_generation != self._stream_generation:
+                            return
                         config = await self._session.get_stream_info(self._id, preferred_transport=self._preferred_transport)
 
                     except Exception as retry_err:
+                        if stream_generation != self._stream_generation:
+                            return
                         _LOGGER.error(
                             "WebRTC auth recovery failed for camera %s: %s",
                             self._id,
@@ -239,6 +245,8 @@ class AlarmDotComCamera(Camera):
                     return
 
             except Exception as err:
+                if stream_generation != self._stream_generation:
+                    return
                 _LOGGER.error(
                     "WebRTC token fetch error (%s)",
                     type(err).__name__,

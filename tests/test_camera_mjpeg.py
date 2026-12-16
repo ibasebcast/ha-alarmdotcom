@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 from aiohttp import web
+from homeassistant.setup import async_setup_component
 from yarl import URL
 
 from custom_components.alarmdotcom.camera import AlarmDotComCamera
@@ -362,3 +363,87 @@ async def test_turn_off_cancels_metadata_request_before_download():
             await task
     constructor.assert_not_called()
     assert not camera._mjpeg_tasks
+
+
+async def test_native_ha_endpoint_streams_only_when_authorized_and_on(hass, hass_client, hass_client_no_auth):
+    """Exercise HA camera registration and its real HTTP authentication gate."""
+    assert await async_setup_component(hass, "camera", {})
+    camera = make_camera()
+    # Use the real HA state writer and entity lifecycle for this endpoint test.
+    del camera.async_write_ha_state
+    camera._on_demand = True
+    await hass.data["camera"].async_add_entities([camera])
+    await hass.async_block_till_done()
+    client = await hass_client()
+    anonymous = await hass_client_no_auth()
+    path = f"/api/camera_proxy_stream/{camera.entity_id}"
+    _, _, _, context, _ = relay_context()
+    with patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context):
+        denied = await anonymous.get(path)
+        assert denied.status == 403
+        camera._session.get_mjpeg_url.assert_not_awaited()
+        response = await client.get(path)
+        assert response.status == 200
+        assert response.headers["Content-Type"] == CONTENT_TYPE
+        assert await response.read() == b"--frame\r\njpeg bytes"
+        await camera.async_turn_off()
+        stopped = await client.get(path)
+        assert stopped.status == 503
+        assert camera._session.get_mjpeg_url.await_count == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 500, None])
+@pytest.mark.parametrize("during_retry", [False, True])
+async def test_unload_discards_late_metadata_errors(hass, status, during_retry):
+    """A removed entity must not repair account auth or publish stale state."""
+    camera = make_camera()
+    camera.hass = hass
+    camera.entity_id = "camera.synthetic"
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    attempts = 0
+
+    async def metadata(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if during_retry and attempts == 1:
+            raise aiohttp.ClientResponseError(MagicMock(), (), status=401)
+        started.set()
+        await finish.wait()
+        if status is None:
+            raise ValueError("synthetic decoding failure")
+        raise aiohttp.ClientResponseError(MagicMock(), (), status=status)
+
+    camera._session.get_stream_info.side_effect = metadata
+    task = asyncio.create_task(camera._fetch_stream_info())
+    await started.wait()
+    await camera.async_will_remove_from_hass()
+    finish.set()
+    await task
+    assert camera._session.ensure_login.await_count == int(during_retry)
+    camera.async_write_ha_state.assert_not_called()
+    assert not camera.is_on
+
+
+async def test_unload_during_auth_repair_skips_metadata_retry(hass):
+    """Do not start a second metadata request after the entity was removed."""
+    camera = make_camera()
+    camera.hass = hass
+    camera.entity_id = "camera.synthetic"
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def repair(_generation):
+        started.set()
+        await finish.wait()
+
+    camera._session.get_stream_info.side_effect = aiohttp.ClientResponseError(MagicMock(), (), status=401)
+    camera._session.ensure_login.side_effect = repair
+    task = asyncio.create_task(camera._fetch_stream_info())
+    await started.wait()
+    await camera.async_will_remove_from_hass()
+    finish.set()
+    await task
+    assert camera._session.get_stream_info.await_count == 1
+    camera.async_write_ha_state.assert_not_called()
