@@ -136,7 +136,7 @@ class AlarmHub:
             )
             return False
         except Exception as err:
-            log.error("Unexpected error during Alarm.com login: %s", err)
+            log.error("Unexpected error during Alarm.com login (%s).", type(err).__name__)
             return False
 
         return True
@@ -175,7 +175,7 @@ class AlarmHub:
             # Returning False here left the entry "Loaded" with no websocket, no periodic refresh and no retry
             # (async_setup_entry ignores the return value). Not-ready makes Home Assistant retry setup with backoff,
             # which is what a dropped connection or DNS failure during a reboot needs.
-            log.exception("Unexpected error during Alarm.com initialization.")
+            log.error("Unexpected error during Alarm.com initialization (%s).", type(err).__name__)
             raise ConfigEntryNotReady("Unexpected error while connecting to Alarm.com.") from err
         finally:
             if not setup_ok:
@@ -232,7 +232,7 @@ class AlarmHub:
         if device is None or device.entry_type == dr.DeviceEntryType.SERVICE:
             return
 
-        log.info("Alarm.com no longer lists %s; removing device %s.", message.id, device.name_by_user or device.name)
+        log.info("Alarm.com no longer lists a device; removing its registry entry.")
         device_registry.async_remove_device(device.id)
 
     @callback
@@ -261,7 +261,7 @@ class AlarmHub:
                 self._update_availability()
         except pyadc.NotAuthorized as err:
             # 406/423: an endpoint this account may not use. The session is fine, so logging in again cannot help.
-            log.debug("Alarm.com: periodic refresh refused by Alarm.com: %s", err)
+            log.debug("Alarm.com: periodic refresh refused by Alarm.com (%s).", type(err).__name__)
         except pyadc.AuthenticationException:
             self._refresh_auth_failed = True
             self._update_availability()
@@ -279,7 +279,7 @@ class AlarmHub:
             log.warning("Alarm.com: periodic refresh failed — auth error. Will attempt reconnect.")
             await self._async_handle_ws_death()
         except Exception as err:
-            log.warning("Alarm.com: periodic refresh failed: %s", err)
+            log.warning("Alarm.com: periodic refresh failed (%s).", type(err).__name__)
 
     async def _ws_state_handler(self, message: pyadc.EventBrokerMessage) -> None:
         """Handle websocket state changes with automatic reconnect."""
@@ -355,7 +355,7 @@ class AlarmHub:
                 log.warning(
                     "Alarm.com: reconnect attempt %d failed: %s",
                     self._reconnect_attempts,
-                    err,
+                    type(err).__name__,
                 )
             else:
                 self._ws_dead = False

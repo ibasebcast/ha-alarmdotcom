@@ -569,7 +569,7 @@ class AlarmBridge:
         )
         device_ids_by_type[type(self._water_sensors)] = sorted(water_ids)
 
-        log.debug("Discovered device IDs by type: %s", device_ids_by_type)
+        log.debug("Discovered device counts by type: %s", {kind: len(ids) for kind, ids in device_ids_by_type.items()})
 
         # 3. Initialize device controllers with discovered device IDs (or empty list)
         init_tasks = []
@@ -665,8 +665,8 @@ class AlarmBridge:
                     )
                     await self._lights._refresh(pre_fetched=light_resources)  # noqa: SLF001
                     log.info("ID-scoped light discovery registered %d lights.", len(self._lights.items))
-                except Exception:
-                    log.exception("ID-scoped light discovery failed.")
+                except Exception as error:
+                    log.warning("ID-scoped light discovery failed (%s).", type(error).__name__)
             else:
                 # Preserve unscoped discovery for accounts where it works.
                 # Some providers return HTTP 423, which is nonfatal.
@@ -1001,9 +1001,11 @@ class AlarmBridge:
         await self._ws_controller.async_stop()
         self._partitions.cancel_state_rechecks()
 
-        if self._reconcile_task is not None and not self._reconcile_task.done():
+        if self._reconcile_task is not None and self._reconcile_task is not asyncio.current_task():
             self._reconcile_task.cancel()
+            await asyncio.gather(self._reconcile_task, return_exceptions=True)
         self._reconcile_task = None
+        await self.events.async_stop()
 
         if self._websession:
             if self._session_factory is None:

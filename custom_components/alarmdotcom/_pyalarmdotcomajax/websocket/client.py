@@ -299,15 +299,20 @@ class WebSocketClient:
                     log.info("[EVENT READER] Connected to WebSocket")
                     remaining = max(0, WS_TOKEN_LIFETIME_S - (time.monotonic() - token_requested_at))
                     try:
-                        async with asyncio.timeout(remaining) as deadline:
-                            await self._read_messages(websocket)
-                    except TimeoutError:
-                        if not deadline.expired():
-                            raise
-                        planned_refresh = True
-                        log.debug("[EVENT READER] Rotating WebSocket before token expiry.")
-                    self._check_run(generation)
-                    self._set_state(WebSocketState.CONNECTING if planned_refresh else WebSocketState.DISCONNECTED)
+                        try:
+                            async with asyncio.timeout(remaining) as deadline:
+                                await self._read_messages(websocket)
+                        except TimeoutError:
+                            if not deadline.expired():
+                                raise
+                            planned_refresh = True
+                            log.debug("[EVENT READER] Rotating WebSocket before token expiry.")
+                        self._check_run(generation)
+                    finally:
+                        # Transport errors and cancellation also leave the stream.
+                        # Clear availability before awaiting the close handshake.
+                        if generation == self._run_generation:
+                            self._set_state(WebSocketState.CONNECTING if planned_refresh else WebSocketState.DISCONNECTED)
 
                 if planned_refresh:
                     connect_attempts = 0

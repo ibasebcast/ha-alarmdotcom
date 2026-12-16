@@ -12,6 +12,10 @@ import aiohttp
 import pytest
 from yarl import URL
 from _pyalarmdotcomajax import AlarmBridge
+from _pyalarmdotcomajax.events import EventBroker, EventBrokerMessage, EventBrokerTopic
+from custom_components.alarmdotcom.hub import AlarmHub
+from _pyalarmdotcomajax.controllers.cameras import CameraController
+from _pyalarmdotcomajax.controllers.image_sensors import ImageSensorController
 from _pyalarmdotcomajax.websocket import client as ws
 
 SECRET = "synthetic-private-value"
@@ -328,3 +332,139 @@ async def test_async_stop_drains_previously_cancelled_workers():
     await closing
     assert drained.is_set()
     assert not instance._stopping_tasks
+
+
+async def test_stream_error_clears_connected_before_close_wait(monkeypatch):
+    """A failed stream is unavailable while its close handshake is pending."""
+    instance = client()
+    closing, release = asyncio.Event(), asyncio.Event()
+    instance._bridge.get = AsyncMock(return_value=SimpleNamespace(
+        value="synthetic", metadata={"endpoint": "wss://socket.example.test"}))
+
+    @contextlib.asynccontextmanager
+    async def connect(url):
+        try:
+            yield MagicMock(close_code=1006)
+        finally:
+            closing.set()
+            await release.wait()
+
+    instance._bridge.ws_connect = connect
+    instance._read_messages = AsyncMock(side_effect=aiohttp.ClientError(SECRET))
+    task = asyncio.create_task(instance._event_reader())
+    try:
+        await asyncio.wait_for(closing.wait(), 1)
+        assert not instance.connected
+    finally:
+        task.cancel()
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_subscriber_errors_do_not_log_private_text(asynchronous, caplog):
+    """Exceptions from downstream socket subscribers are also privacy-safe."""
+
+    broker = EventBroker()
+
+    def failed(message):
+        raise RuntimeError(SECRET)
+
+    async def async_failed(message):
+        failed(message)
+
+    broker.subscribe(EventBrokerTopic.CONNECTION_EVENT, async_failed if asynchronous else failed)
+    with caplog.at_level("DEBUG"):
+        broker.publish(EventBrokerMessage(topic=EventBrokerTopic.CONNECTION_EVENT))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert SECRET not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+    await broker.async_stop()
+
+
+async def test_close_drains_subscribers_and_reconciliation_before_detach():
+    """Account resources outlive every owned background user's cleanup."""
+
+    bridge = AlarmBridge("synthetic", "synthetic", session_factory=MagicMock())
+    session = MagicMock()
+    bridge._websession = session
+    ready, release = asyncio.Event(), asyncio.Event()
+    drained = []
+
+    async def work(label):
+        ready.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await release.wait()
+            assert not session.detach.called
+            drained.append(label)
+
+    async def subscriber(message):
+        await work("subscriber")
+
+    bridge.events.subscribe(EventBrokerTopic.CONNECTION_EVENT, subscriber)
+    bridge.events.publish(EventBrokerMessage(topic=EventBrokerTopic.CONNECTION_EVENT))
+    bridge._reconcile_task = asyncio.create_task(work("reconcile"))
+    await ready.wait()
+    await asyncio.sleep(0)
+    closing = asyncio.create_task(bridge.close())
+    try:
+        await asyncio.sleep(0)
+        assert not closing.done()
+    finally:
+        release.set()
+        await closing
+        remaining = list(bridge.events._background_tasks)
+        for task in remaining:
+            task.cancel()
+        await asyncio.gather(*remaining, return_exceptions=True)
+    assert sorted(drained) == ["reconcile", "subscriber"]
+    session.detach.assert_called_once()
+    assert not bridge.events._background_tasks
+
+
+async def test_login_error_logging_omits_exception_text(caplog):
+    """A lifecycle login failure must not print a signed URL or token."""
+    hub = AlarmHub.__new__(AlarmHub)
+    hub.api = SimpleNamespace(login=AsyncMock(side_effect=RuntimeError(SECRET)))
+    with caplog.at_level("DEBUG"):
+        assert not await hub.login()
+    assert SECRET not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_controller_event_application_logs_omit_resource_values(failed, caplog):
+    """Downstream registration cannot reveal private IDs, names or errors."""
+    controller = CameraController(MagicMock())
+    controller._resource_class = MagicMock(
+        side_effect=RuntimeError(SECRET) if failed else None,
+        return_value=SimpleNamespace(attributes=SimpleNamespace(description=SECRET)))
+    with caplog.at_level("DEBUG"):
+        await controller._register_or_update_resource(SimpleNamespace(id=SECRET, type=SECRET))
+    assert SECRET not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+async def test_image_sensor_event_log_omits_message(caplog):
+    """Image events may contain private media URLs in their representation."""
+    controller = ImageSensorController(MagicMock())
+    with caplog.at_level("DEBUG"):
+        await controller._handle_event(SimpleNamespace(id=SECRET), SimpleNamespace(value=SECRET))
+    assert SECRET not in caplog.text
+
+
+async def test_camera_refresh_log_omits_invalid_response_body(caplog):
+    """Reconnect-triggered camera discovery cannot print a private body."""
+    response = SimpleNamespace(status=200, text=AsyncMock(return_value=SECRET), raise_for_status=MagicMock())
+
+    @contextlib.asynccontextmanager
+    async def request(*args, **kwargs):
+        yield response
+
+    controller = CameraController(SimpleNamespace(api_url="https://example.test/", create_request=request))
+    with caplog.at_level("DEBUG"):
+        await controller._refresh()
+    assert SECRET not in caplog.text
