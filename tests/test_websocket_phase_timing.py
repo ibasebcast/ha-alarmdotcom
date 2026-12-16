@@ -33,7 +33,27 @@ class PoisonParams:
 
 def messages(caplog):
     """Extract only the integration's timing logger."""
-    return [record.getMessage() for record in caplog.records if record.name == LOGGER]
+    records = [record for record in caplog.records if record.name == LOGGER]
+    phases = {"request_start", "request_preparation", "connector_wait", "dns",
+              "connection_setup", "request_send", "upgrade_response", "upgrade_validation"}
+    formats = {
+        "[WS TIMING] attempt=%d phase=%s elapsed=%.3fs total=%.3fs",
+        "[WS TIMING] attempt=%d phase=%s elapsed=%.3fs total=%.3fs outcome=%s",
+    }
+    for record in records:
+        # Check stored arguments too: safe rendered text alone is insufficient.
+        assert record.msg in formats
+        assert isinstance(record.args, tuple)
+        assert len(record.args) in (4, 5)
+        assert type(record.args[0]) is int
+        assert record.args[1] in phases
+        assert type(record.args[2]) is float
+        assert type(record.args[3]) is float
+        if len(record.args) == 5:
+            assert record.args[4] in {"connected", "failed", "cancelled"}
+        assert record.exc_info is None
+        assert record.stack_info is None
+    return [record.getMessage() for record in records]
 
 
 @pytest.mark.parametrize("phase", ["connector_wait", "dns", "connection_setup", "request_send", "upgrade_response", "upgrade_validation"])
@@ -297,3 +317,75 @@ async def test_elapsed_values_use_only_monotonic_clock(monkeypatch, caplog):
         "[WS TIMING] attempt=123 phase=request_start elapsed=0.250s total=0.250s",
         "[WS TIMING] attempt=123 phase=dns elapsed=0.500s total=0.750s outcome=cancelled",
     ]
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize("outcome", ["connected", "http_error", "redirect_loop"])
+async def test_redirects_and_private_headers_never_enter_log_records(outcome, caplog):
+    """Exercise real URL/header-bearing trace events and handshake exceptions."""
+    observed = []
+
+    async def initial(request):
+        observed.append(request.headers["Authorization"])
+        return web.Response(status=302, headers={
+            "Location": "/private-target?redirect-token=" + SECRET,
+            "X-Private-Redirect": SECRET,
+        })
+
+    async def target(request):
+        observed.append(request.headers["X-Private-Account"])
+        if outcome == "redirect_loop":
+            return web.Response(status=302, headers={"Location": "/private-start?auth=" + SECRET})
+        if outcome == "http_error":
+            return web.Response(status=401, headers={"X-Private-Response": SECRET}, text=SECRET)
+        response = web.WebSocketResponse()
+        response.headers["X-Private-Response"] = SECRET
+        response.set_cookie("private-cookie", SECRET)
+        await response.prepare(request)
+        await response.close()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/private-start", initial)
+    app.router.add_get("/private-target", target)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        url = f"http://127.0.0.1:{runner.addresses[0][1]}/private-start?auth={SECRET}"
+        async with aiohttp.ClientSession(trace_configs=[timing.create_websocket_trace_config()], trust_env=False) as session:
+            headers = {"Authorization": "Bearer " + SECRET, "Cookie": "session=" + SECRET,
+                       "X-Private-Account": SECRET}
+            with caplog.at_level(logging.DEBUG, logger=LOGGER):
+                if outcome == "connected":
+                    async with timing.timed_websocket_connect(session, url, headers=headers):
+                        pass
+                else:
+                    expected = aiohttp.TooManyRedirects if outcome == "redirect_loop" else aiohttp.WSServerHandshakeError
+                    with pytest.raises(expected) as error:
+                        async with timing.timed_websocket_connect(session, url, headers=headers):
+                            pass
+                    assert SECRET in str(error.value.request_info.real_url)
+            output = "\n".join(messages(caplog))
+            assert observed
+            assert all(SECRET in value for value in observed)
+            for private in [SECRET, "127.0.0.1", "private-start", "private-target", "Authorization",
+                            "Cookie", "Bearer", "X-Private", "auth=", "redirect-token", "http://"]:
+                assert private not in output
+            assert ("outcome=connected" if outcome == "connected" else "outcome=failed") in output
+            assert timing._CURRENT.get() is None
+    finally:
+        await runner.cleanup()
+
+
+async def test_warning_level_emits_no_timing_logs(caplog):
+    """Leave phase timing disabled unless its DEBUG logger is enabled."""
+    session = MagicMock()
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value="socket")
+    context.__aexit__ = AsyncMock(return_value=False)
+    session.ws_connect.return_value = context
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        async with timing.timed_websocket_connect(session, URL):
+            pass
+    assert messages(caplog) == []
