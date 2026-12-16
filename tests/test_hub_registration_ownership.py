@@ -2,8 +2,10 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.alarmdotcom as component
@@ -28,6 +30,9 @@ async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(
     first, second = [MockConfigEntry(domain=DOMAIN, data={"username": "synthetic", "password": "synthetic"}) for _ in range(2)]
     for entry in (first, second):
         entry.add_to_hass(hass)
+    # An artifact left by the old ordering must be removed, not only avoided.
+    stale = registry.async_get_or_create(config_entry_id=second.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
     bridges = [_bridge("synthetic-system"), _bridge("synthetic-system")]
     camera = MagicMock(owns_session=False, ajax_key="synthetic")
     camera.close = AsyncMock()
@@ -45,6 +50,7 @@ async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(
         assert second.state == ConfigEntryState.SETUP_ERROR
         assert len(dr.async_entries_for_config_entry(registry, first.entry_id)) == 1
         assert dr.async_entries_for_config_entry(registry, second.entry_id) == []
+        assert registry.async_get(stale.id) is None
         bridges[1].close.assert_awaited_once()
         bridges[0].close.assert_not_awaited()
         await hass.config_entries.async_unload(first.entry_id)
@@ -120,3 +126,33 @@ async def test_different_systems_still_register_their_own_hubs(hass):
         for entry in entries:
             await hass.config_entries.async_unload(entry.entry_id)
         assert not hass.data[DOMAIN + "_system_owners"]
+
+
+@pytest.mark.parametrize("reason", ["entity", "disabled_entity", "child", "native_child", "custom_name", "different_system", "no_owner"])
+async def test_duplicate_cleanup_preserves_used_or_unverified_hubs(hass, reason):
+    """Verified identity alone never authorizes deleting a hub with dependencies."""
+    first, second = [MockConfigEntry(domain=DOMAIN) for _ in range(2)]
+    for entry in (first, second):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(config_entry_id=first.entry_id, identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    system = "other-system" if reason == "different_system" else "synthetic-system"
+    duplicate = registry.async_get_or_create(config_entry_id=second.entry_id, identifiers={(DOMAIN, system)},
+        entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    if reason in ("entity", "disabled_entity"):
+        kwargs = {"disabled_by": er.RegistryEntryDisabler.USER} if reason == "disabled_entity" else {}
+        er.async_get(hass).async_get_or_create("sensor", DOMAIN, "synthetic-entity", device_id=duplicate.id,
+            config_entry=second, **kwargs)
+    if reason == "child":
+        registry.async_get_or_create(config_entry_id=second.entry_id,
+            identifiers={(DOMAIN, "synthetic-child")}, via_device_id=duplicate.id)
+    if reason == "native_child":
+        registry.async_get_or_create_child(config_entry_id=second.entry_id,
+            identifiers={(DOMAIN, "synthetic-native-child")}, parent_device_id=duplicate.id)
+    if reason == "custom_name":
+        registry.async_update_device(duplicate.id, name_by_user="User chosen hub")
+    if reason != "no_owner":
+        component._claim_system(hass, first, "synthetic-system")
+    component._remove_unused_duplicate_hub(hass, second, "synthetic-system")
+    assert registry.async_get(duplicate.id) is not None

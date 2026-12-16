@@ -48,6 +48,7 @@ from homeassistant.exceptions import (
     ServiceValidationError,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from .access_service import (
@@ -151,6 +152,41 @@ async def _async_register_camera_card(hass: HomeAssistant) -> None:
 
 
 @callback
+def _remove_unused_duplicate_hub(hass: HomeAssistant, entry: ConfigEntry, system_id: str) -> None:
+    """Remove only an unused service record for a verified duplicate system."""
+    owner_id = hass.data.get(DOMAIN + "_system_owners", {}).get(system_id)
+    if not owner_id or owner_id == entry.entry_id:
+        return
+    registry = dr.async_get(hass)
+    identifier = (DOMAIN, system_id)
+    owner = registry.async_get_device_by_identifier(identifier, owner_id)
+    duplicate = registry.async_get_device_by_identifier(identifier, entry.entry_id)
+    if (owner is None or duplicate is None or owner.id == duplicate.id
+            or hass.config_entries.async_get_entry(owner_id) is None
+            or owner.entry_type != dr.DeviceEntryType.SERVICE or owner.model != "Security System"):
+        return
+    if (duplicate.entry_type != dr.DeviceEntryType.SERVICE
+            or duplicate.model != "Security System"
+            or duplicate.identifiers != {identifier}
+            or duplicate.connections
+            or duplicate.name_by_user or duplicate.area_id or duplicate.labels or duplicate.disabled_by):
+        return
+    if er.async_entries_for_device(er.async_get(hass), duplicate.id, include_disabled_entities=True):
+        return
+    # A zero-entity service device may still be a required parent. Include
+    # devices belonging to other/disabled integrations, not only this entry.
+    if any(device.via_device_id == duplicate.id
+           for config_entry in hass.config_entries.async_entries()
+           for device in dr.async_entries_for_config_entry(registry, config_entry.entry_id)):
+        return
+    children = getattr(dr, "async_entries_for_parent_device", None)
+    if children is not None and children(registry, duplicate.id):
+        return
+    registry.async_remove_device(duplicate.id)
+    LOGGER.info("Removed an unused hub device from a rejected duplicate Alarm.com entry.")
+
+
+@callback
 def _claim_system(hass: HomeAssistant, entry: ConfigEntry, system_id: str) -> None:
     """Allow one loaded entry to own globally identified devices for a system."""
     owners = hass.data.setdefault(DOMAIN + "_system_owners", {})
@@ -193,6 +229,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
             _claim_system(hass, config_entry, system_id)
         except ConfigEntryError:
             await hub.close()
+            _remove_unused_duplicate_hub(hass, config_entry, system_id)
             raise
 
     # initialize() loads the account without mutating HA's device registry.
