@@ -36,9 +36,11 @@ from datetime import timedelta
 
 import _pyalarmdotcomajax as pyadc
 import aiohttp
+from homeassistant.components.automation import automations_with_device
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.script import scripts_with_device
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import ATTR_ENTITY_ID, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.const import ATTR_ENTITY_ID, CONF_PASSWORD, CONF_USERNAME, EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -154,8 +156,16 @@ async def _async_register_camera_card(hass: HomeAssistant) -> None:
 @callback
 def _remove_unused_duplicate_hub(hass: HomeAssistant, entry: ConfigEntry, system_id: str) -> None:
     """Remove only an unused service record for a verified duplicate system."""
+    # Reference indexes are incomplete during startup. A replacement still
+    # setting up is not proof that an older service device can be retired.
+    if not hass.is_running or not {"automation", "script"} <= hass.config.components:
+        return
     owner_id = hass.data.get(DOMAIN + "_system_owners", {}).get(system_id)
-    if not owner_id or owner_id == entry.entry_id:
+    owner_entry = hass.config_entries.async_get_entry(owner_id) if owner_id else None
+    if (owner_entry is None or owner_entry.state != ConfigEntryState.LOADED
+            or owner_entry.domain != DOMAIN or entry.domain != DOMAIN
+            or owner_id == entry.entry_id or entry.state != ConfigEntryState.SETUP_ERROR
+            or hass.config_entries.async_get_entry(entry.entry_id) is not entry):
         return
     registry = dr.async_get(hass)
     identifier = (DOMAIN, system_id)
@@ -163,7 +173,8 @@ def _remove_unused_duplicate_hub(hass: HomeAssistant, entry: ConfigEntry, system
     duplicate = registry.async_get_device_by_identifier(identifier, entry.entry_id)
     if (owner is None or duplicate is None or owner.id == duplicate.id
             or hass.config_entries.async_get_entry(owner_id) is None
-            or owner.entry_type != dr.DeviceEntryType.SERVICE or owner.model != "Security System"):
+            or owner.entry_type != dr.DeviceEntryType.SERVICE or owner.model != "Security System"
+            or owner.identifiers != {identifier}):
         return
     if (duplicate.entry_type != dr.DeviceEntryType.SERVICE
             or duplicate.model != "Security System"
@@ -172,6 +183,8 @@ def _remove_unused_duplicate_hub(hass: HomeAssistant, entry: ConfigEntry, system
             or duplicate.name_by_user or duplicate.area_id or duplicate.labels or duplicate.disabled_by):
         return
     if er.async_entries_for_device(er.async_get(hass), duplicate.id, include_disabled_entities=True):
+        return
+    if automations_with_device(hass, duplicate.id) or scripts_with_device(hass, duplicate.id):
         return
     # A zero-entity service device may still be a required parent. Include
     # devices belonging to other/disabled integrations, not only this entry.
@@ -184,6 +197,19 @@ def _remove_unused_duplicate_hub(hass: HomeAssistant, entry: ConfigEntry, system
         return
     registry.async_remove_device(duplicate.id)
     LOGGER.info("Removed an unused hub device from a rejected duplicate Alarm.com entry.")
+
+
+@callback
+def _schedule_duplicate_hub_cleanup(hass: HomeAssistant, entry: ConfigEntry, system_id: str) -> None:
+    """Recheck the complete registry and reference indexes after startup settles."""
+    @callback
+    def cleanup(_event: Event | None = None) -> None:
+        _remove_unused_duplicate_hub(hass, entry, system_id)
+
+    if hass.is_running:
+        hass.loop.call_soon(cleanup)
+    else:
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, cleanup)
 
 
 @callback
@@ -229,7 +255,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
             _claim_system(hass, config_entry, system_id)
         except ConfigEntryError:
             await hub.close()
-            _remove_unused_duplicate_hub(hass, config_entry, system_id)
+            _schedule_duplicate_hub_cleanup(hass, config_entry, system_id)
             raise
 
     # initialize() loads the account without mutating HA's device registry.

@@ -4,8 +4,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import CoreState
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.alarmdotcom as component
@@ -26,6 +30,7 @@ def _bridge(system_id):
 
 async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(hass):
     """Exercise actual hub initialization, HA setup failure and device persistence."""
+    hass.set_state(CoreState.not_running)
     registry = dr.async_get(hass)
     first, second = [MockConfigEntry(domain=DOMAIN, data={"username": "synthetic", "password": "synthetic"}) for _ in range(2)]
     for entry in (first, second):
@@ -48,6 +53,12 @@ async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(
             assert not await hass.config_entries.async_setup(second.entry_id)
         assert first.state == ConfigEntryState.LOADED
         assert second.state == ConfigEntryState.SETUP_ERROR
+        # Cleanup is deferred until reference-bearing integrations are loaded.
+        assert registry.async_get(stale.id) is not None
+        assert await async_setup_component(hass, "automation", {})
+        assert await async_setup_component(hass, "script", {})
+        await hass.async_start()
+        await hass.async_block_till_done()
         assert len(dr.async_entries_for_config_entry(registry, first.entry_id)) == 1
         assert dr.async_entries_for_config_entry(registry, second.entry_id) == []
         assert registry.async_get(stale.id) is None
@@ -128,18 +139,39 @@ async def test_different_systems_still_register_their_own_hubs(hass):
         assert not hass.data[DOMAIN + "_system_owners"]
 
 
-@pytest.mark.parametrize("reason", ["entity", "disabled_entity", "child", "native_child", "custom_name", "different_system", "no_owner"])
+@pytest.mark.parametrize("reason", ["entity", "disabled_entity", "child", "native_child", "custom_name", "different_system", "no_owner", "owner_loading", "owner_failed", "active_candidate", "candidate_reloading", "shared_record", "startup", "references_not_loaded", "no_owner_hub", "extra_identifier", "connection", "wrong_type", "wrong_model", "automation_ref", "script_ref", "labels", "area", "disabled_device"])
 async def test_duplicate_cleanup_preserves_used_or_unverified_hubs(hass, reason):
     """Verified identity alone never authorizes deleting a hub with dependencies."""
-    first, second = [MockConfigEntry(domain=DOMAIN) for _ in range(2)]
+    owner_state = ConfigEntryState.SETUP_IN_PROGRESS if reason == "owner_loading" else ConfigEntryState.LOADED
+    if reason == "owner_failed":
+        owner_state = ConfigEntryState.SETUP_ERROR
+    first = MockConfigEntry(domain=DOMAIN, state=owner_state)
+    candidate_state = ConfigEntryState.LOADED if reason == "active_candidate" else ConfigEntryState.SETUP_ERROR
+    if reason == "candidate_reloading":
+        candidate_state = ConfigEntryState.SETUP_IN_PROGRESS
+    second = MockConfigEntry(domain=DOMAIN, state=candidate_state)
+    hass.set_state(CoreState.not_running if reason == "startup" else CoreState.running)
+    hass.config.components.add("automation")
+    hass.config.components.add("script")
     for entry in (first, second):
         entry.add_to_hass(hass)
+        entry.runtime_data = SimpleNamespace(hub=SimpleNamespace(close=AsyncMock(return_value=True)),
+            camera_session=None, auto_off_manager=SimpleNamespace(async_unload=AsyncMock()),
+            activity_feed_tracker=SimpleNamespace(async_stop=MagicMock()))
     registry = dr.async_get(hass)
-    registry.async_get_or_create(config_entry_id=first.entry_id, identifiers={(DOMAIN, "synthetic-system")},
-        entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    if reason == "references_not_loaded":
+        hass.config.components.remove("script")
+    if reason != "no_owner_hub":
+        registry.async_get_or_create(config_entry_id=first.entry_id, identifiers={(DOMAIN, "synthetic-system")},
+            entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
     system = "other-system" if reason == "different_system" else "synthetic-system"
-    duplicate = registry.async_get_or_create(config_entry_id=second.entry_id, identifiers={(DOMAIN, system)},
-        entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    identifiers = {(DOMAIN, system)}
+    if reason == "extra_identifier":
+        identifiers.add((DOMAIN, "synthetic-other-id"))
+    extra = {} if reason == "wrong_type" else {"entry_type": dr.DeviceEntryType.SERVICE}
+    duplicate = registry.async_get_or_create(config_entry_id=second.entry_id, identifiers=identifiers,
+        connections={("mac", "02:00:00:00:00:01")} if reason == "connection" else set(),
+        model="Other" if reason == "wrong_model" else "Security System", **extra)
     if reason in ("entity", "disabled_entity"):
         kwargs = {"disabled_by": er.RegistryEntryDisabler.USER} if reason == "disabled_entity" else {}
         er.async_get(hass).async_get_or_create("sensor", DOMAIN, "synthetic-entity", device_id=duplicate.id,
@@ -152,7 +184,46 @@ async def test_duplicate_cleanup_preserves_used_or_unverified_hubs(hass, reason)
             identifiers={(DOMAIN, "synthetic-native-child")}, parent_device_id=duplicate.id)
     if reason == "custom_name":
         registry.async_update_device(duplicate.id, name_by_user="User chosen hub")
+    if reason == "labels":
+        registry.async_update_device(duplicate.id, labels={lr.async_get(hass).async_create("Synthetic label").label_id})
+    if reason == "area":
+        registry.async_update_device(duplicate.id, area_id=ar.async_get(hass).async_create("Synthetic area").id)
+    if reason == "disabled_device":
+        registry.async_update_device(duplicate.id, disabled_by=dr.DeviceEntryDisabler.USER)
     if reason != "no_owner":
         component._claim_system(hass, first, "synthetic-system")
+    with (
+        patch.object(component, "automations_with_device", return_value=["automation.synthetic"] if reason == "automation_ref" else []),
+        patch.object(component, "scripts_with_device", return_value=["script.synthetic"] if reason == "script_ref" else []),
+    ):
+        if reason == "shared_record":
+            owner = registry.async_get_device_by_identifier((DOMAIN, "synthetic-system"), first.entry_id)
+            with patch.object(registry, "async_get_device_by_identifier", return_value=owner):
+                component._remove_unused_duplicate_hub(hass, second, "synthetic-system")
+        else:
+            component._remove_unused_duplicate_hub(hass, second, "synthetic-system")
+    assert registry.async_get(duplicate.id) is not None
+
+
+async def test_cleanup_preserves_real_script_device_reference(hass):
+    """A loaded script can reference a zero-entity hub directly by device ID."""
+    first = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    second = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR)
+    for entry in (first, second):
+        entry.add_to_hass(hass)
+        entry.runtime_data = SimpleNamespace(hub=SimpleNamespace(close=AsyncMock(return_value=True)),
+            camera_session=None, auto_off_manager=SimpleNamespace(async_unload=AsyncMock()),
+            activity_feed_tracker=SimpleNamespace(async_stop=MagicMock()))
+    registry = dr.async_get(hass)
+    for entry in (first, second):
+        registry.async_get_or_create(config_entry_id=entry.entry_id, identifiers={(DOMAIN, "synthetic-system")},
+            entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    duplicate = registry.async_get_device_by_identifier((DOMAIN, "synthetic-system"), second.entry_id)
+    component._claim_system(hass, first, "synthetic-system")
+    assert await async_setup_component(hass, "automation", {})
+    assert await async_setup_component(hass, "script", {"script": {"keep_hub": {"sequence": [
+        {"action": "homeassistant.update_entity", "target": {"device_id": duplicate.id}},
+    ]}}})
+    assert component.scripts_with_device(hass, duplicate.id)
     component._remove_unused_duplicate_hub(hass, second, "synthetic-system")
     assert registry.async_get(duplicate.id) is not None
