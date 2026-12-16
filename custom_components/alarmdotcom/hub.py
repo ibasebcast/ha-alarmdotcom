@@ -28,6 +28,7 @@ from .const import (
     PLATFORMS,
     PROVIDER_TELUS,
 )
+from .websocket_timing import create_websocket_trace_config, timed_websocket_connect
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ class _AlarmBridgeWithHeartbeat(AlarmBridge):
                 "Cannot initiate WebSocket connection without an existing session."
             )
         kwargs.setdefault("heartbeat", WS_HEARTBEAT_INTERVAL)
-        async with self._websession.ws_connect(url, **kwargs) as res:
+        async with timed_websocket_connect(self._websession, url, **kwargs) as res:
             yield res
 
 
@@ -84,7 +85,9 @@ class AlarmHub:
             username=config_entry.data[CONF_USERNAME],
             password=config_entry.data[CONF_PASSWORD],
             mfa_token=config_entry.data.get(CONF_MFA_TOKEN),
-            session_factory=lambda: async_create_clientsession(hass, connector_owner=False),
+            session_factory=lambda: async_create_clientsession(
+                hass, connector_owner=False, trace_configs=[create_websocket_trace_config()],
+            ),
             telus=config_entry.data.get(CONF_PROVIDER) == PROVIDER_TELUS,
         )
 
