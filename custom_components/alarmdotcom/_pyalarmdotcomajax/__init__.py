@@ -115,6 +115,8 @@ from _pyalarmdotcomajax.models.jsonapi import (
     SuccessDocument,
 )
 from _pyalarmdotcomajax.websocket.client import (
+    WS_CONNECT_TIMEOUT_S,
+    WS_UPGRADE_READ_TIMEOUT_S,
     ConnectionEvent,
     WebSocketClient,
     WebSocketState,
@@ -1156,8 +1158,23 @@ class AlarmBridge:
 
         # Don't generate/use GET/POST request headers. WebSocket connection uses token in place of cookies, etc.
 
-        async with self._websession.ws_connect(url, **kwargs) as res:
-            yield res
+        if self._websession.closed or self._websession.connector is None:
+            raise NotInitialized("Cannot initiate WebSocket connection with a closed session.")
+        # Isolate HTTP phase budgets without changing concurrent REST requests.
+        socket_session = aiohttp.ClientSession(
+            connector=self._websession.connector, connector_owner=False,
+            cookie_jar=self._websession.cookie_jar, headers=self._websession.headers,
+            auth=self._websession.auth, trust_env=self._websession.trust_env,
+            timeout=aiohttp.ClientTimeout(
+                total=None, connect=WS_CONNECT_TIMEOUT_S,
+                sock_connect=WS_CONNECT_TIMEOUT_S, sock_read=WS_UPGRADE_READ_TIMEOUT_S,
+            ),
+        )
+        try:
+            async with socket_session.ws_connect(url, **kwargs) as res:
+                yield res
+        finally:
+            socket_session.detach()
 
     @overload
     async def request(

@@ -135,27 +135,41 @@ async def test_unrelated_http_request_does_not_trace(caplog):
     assert messages(caplog) == []
 
 
-async def test_hub_registers_trace_config_on_created_sessions(hass):
+async def test_hub_keeps_rest_session_timeout_unchanged(hass):
     """Use the HA session factory rather than mutating existing session hooks."""
     entry = MagicMock(data={"username": "synthetic", "password": "synthetic"})
     hub = AlarmHub(hass, entry)
     with patch("custom_components.alarmdotcom.hub.async_create_clientsession") as create:
         hub.api._session_factory()
     assert create.call_args.kwargs["connector_owner"] is False
-    assert isinstance(create.call_args.kwargs["trace_configs"][0], aiohttp.TraceConfig)
+    assert "trace_configs" not in create.call_args.kwargs
+    assert "timeout" not in create.call_args.kwargs
 
 
-async def test_heartbeat_bridge_uses_timing_wrapper():
+async def test_heartbeat_bridge_uses_timing_wrapper(hass):
     """Preserve the bridge heartbeat while adding the handshake-only wrapper."""
-    bridge = _AlarmBridgeWithHeartbeat("synthetic", "synthetic")
-    bridge._websession = MagicMock()
+    bridge = _AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge._websession = MagicMock(closed=False)
     context = MagicMock()
     context.__aenter__ = AsyncMock(return_value="socket")
     context.__aexit__ = AsyncMock(return_value=False)
-    with patch("custom_components.alarmdotcom.hub.timed_websocket_connect", return_value=context) as connect:
+    socket_session = MagicMock()
+    with patch("custom_components.alarmdotcom.hub.timed_websocket_connect", return_value=context) as connect, patch("custom_components.alarmdotcom.hub.async_create_clientsession", return_value=socket_session) as create:
         async with bridge.ws_connect(URL) as response:
             assert response == "socket"
-    connect.assert_called_once_with(bridge._websession, URL, heartbeat=60)
+    connect.assert_called_once_with(socket_session, URL, heartbeat=60)
+    options = create.call_args.kwargs
+    assert options["timeout"].connect == 10
+    assert options["timeout"].sock_connect == 10
+    assert options["timeout"].sock_read == 10
+    assert options["timeout"].total is None
+    assert options["cookie_jar"] is bridge._websession.cookie_jar
+    assert options["headers"] is bridge._websession.headers
+    assert options["connector_owner"] is False
+    assert options["auto_cleanup"] is False
+    assert isinstance(options["trace_configs"][0], aiohttp.TraceConfig)
+    socket_session.detach.assert_called_once()
+    bridge._websession.detach.assert_not_called()
 
 
 class SyntheticResolver(AbstractResolver):

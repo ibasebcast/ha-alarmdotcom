@@ -58,7 +58,10 @@ MAX_RECONNECT_WAIT_S = 5 * 60
 # So replace the connection before the server expires it, on our own schedule
 # and with a fresh token, rather than waiting to be kicked off.
 WS_TOKEN_LIFETIME_S = 4 * 60 + 30
+# The app's OkHttp socket client uses separate connect/read budgets, without
+# an aggregate call deadline. The bridge applies these HTTP phase budgets.
 WS_CONNECT_TIMEOUT_S = 10
+WS_UPGRADE_READ_TIMEOUT_S = 10
 
 # How long to wait for a websocket token. The request goes to www.alarm.com, whose aiohttp defaults would allow
 # minutes per attempt, and during a planned replacement the old connection is already closed - every event in
@@ -253,10 +256,9 @@ class WebSocketClient:
                 stage_started = token_issued_at
                 planned_refresh = False
                 async with contextlib.AsyncExitStack() as connection:
-                    async with asyncio.timeout(WS_CONNECT_TIMEOUT_S):
-                        websocket = await connection.enter_async_context(
-                            self._bridge.ws_connect(f"{self._ws_endpoint}/?f=1&auth={self._token}")
-                        )
+                    websocket = await connection.enter_async_context(
+                        self._bridge.ws_connect(f"{self._ws_endpoint}/?f=1&auth={self._token}")
+                    )
                     stage = "event stream"
                     stage_started = time.monotonic()
                     self._set_state(

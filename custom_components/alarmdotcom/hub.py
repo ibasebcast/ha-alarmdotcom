@@ -11,6 +11,7 @@ from typing import Any
 import _pyalarmdotcomajax as pyadc
 import aiohttp
 from _pyalarmdotcomajax import AlarmBridge
+from _pyalarmdotcomajax.websocket.client import WS_CONNECT_TIMEOUT_S, WS_UPGRADE_READ_TIMEOUT_S
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -62,15 +63,42 @@ class _AlarmBridgeWithHeartbeat(AlarmBridge):
     This catches silent drops that the library's HTTP-based keep-alive misses.
     """
 
+    def __init__(self, *args: Any, hass: HomeAssistant, **kwargs: Any) -> None:
+        """Retain HA's session factory for connection-specific HTTP budgets."""
+        super().__init__(*args, **kwargs)
+        self._hass = hass
+
     @contextlib.asynccontextmanager
     async def ws_connect(self, url: str, **kwargs: Any) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
         if self._websession is None:
             raise pyadc.NotInitialized(
                 "Cannot initiate WebSocket connection without an existing session."
             )
+        if self._websession.closed or self._websession.connector is None:
+            raise pyadc.NotInitialized("Cannot initiate WebSocket connection with a closed session.")
         kwargs.setdefault("heartbeat", WS_HEARTBEAT_INTERVAL)
-        async with timed_websocket_connect(self._websession, url, **kwargs) as res:
-            yield res
+        # ws_connect(timeout=...) controls WebSocket close/receive behavior,
+        # not HTTP connect/read deadlines. Isolate the HTTP budget in a borrowed-
+        # connector session; never mutate the shared REST session's timeout.
+        socket_session = async_create_clientsession(
+            self._hass, auto_cleanup=False, connector_owner=False,
+            timeout=aiohttp.ClientTimeout(
+                total=None, connect=WS_CONNECT_TIMEOUT_S,
+                sock_connect=WS_CONNECT_TIMEOUT_S, sock_read=WS_UPGRADE_READ_TIMEOUT_S,
+            ),
+            cookie_jar=self._websession.cookie_jar,
+            headers=self._websession.headers,
+            auth=self._websession.auth,
+            trust_env=self._websession.trust_env,
+            trace_configs=[create_websocket_trace_config()],
+        )
+        try:
+            async with timed_websocket_connect(socket_session, url, **kwargs) as res:
+                yield res
+        finally:
+            # HA owns the shared connector. Detach only this short-lived client
+            # after its WebSocket response context has closed.
+            socket_session.detach()
 
 
 class AlarmHub:
@@ -82,12 +110,11 @@ class AlarmHub:
         self.config_entry: ConfigEntry = config_entry
 
         self.api = _AlarmBridgeWithHeartbeat(
+            hass=hass,
             username=config_entry.data[CONF_USERNAME],
             password=config_entry.data[CONF_PASSWORD],
             mfa_token=config_entry.data.get(CONF_MFA_TOKEN),
-            session_factory=lambda: async_create_clientsession(
-                hass, connector_owner=False, trace_configs=[create_websocket_trace_config()],
-            ),
+            session_factory=lambda: async_create_clientsession(hass, connector_owner=False),
             telus=config_entry.data.get(CONF_PROVIDER) == PROVIDER_TELUS,
         )
 

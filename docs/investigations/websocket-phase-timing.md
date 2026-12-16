@@ -1,4 +1,8 @@
-# WebSocket connection phase timing
+# WebSocket connection budgets and phase timing
+
+The Android socket clients use separate 10-second connect and read budgets, with no aggregate call deadline. The integration now applies the same budget policy: 10 seconds for connector/DNS/connection setup and 10 seconds waiting for upgrade response data. These are HTTP establishment limits; an idle established WebSocket is not disconnected by that HTTP read timer. aiohttp and OkHttp have different connection internals, so this is a timeout-policy match rather than identical DNS/TLS implementations.
+
+The previous aggregate 10-second reader deadline is removed. Two individually acceptable phases may now complete even when their combined time exceeds ten seconds. A dedicated HA-created HTTP session shares the account session's connector, cookie jar and default headers, preserving HA's HTTP handling while keeping REST timeouts unchanged. The session is detached after its socket response closes; it does not close the shared connector. Connection failures still use the existing retry path.
 
 For [issue #176](https://github.com/ibasebcast/ha-alarmdotcom/issues/176), the existing event-reader log identifies an overall handshake timeout but does not identify where connection establishment stalled. The integration now provides an opt-in DEBUG logger:
 
@@ -31,8 +35,8 @@ The attempt number is an in-process counter, not an account/device ID. `elapsed`
 
 TCP and TLS are combined because aiohttp's public trace hooks do not expose separate milestones. The logger does not infer that a connection setup stall is specifically TLS or TCP. DNS cache hits may not emit a DNS resolution phase.
 
-Outcomes are `connected`, `failed` or `cancelled`. The event reader's outer connection timeout reaches this wrapper as cancellation, so correlate `outcome=cancelled` with its existing `WebSocket handshake failed ... (TimeoutError)` message. Cancellation can also come from unloading or stopping the integration. A connected outcome ends timing before the live event stream starts.
+Outcomes are `connected`, `failed` or `cancelled`. An HTTP connect/read timeout reaches this wrapper as a failure; correlate it with the existing event-reader handshake failure message. Cancellation comes from stopping/unloading or an explicit caller deadline. The phase records distinguish those outcomes without printing exception messages. A connected outcome ends timing before the live event stream starts.
 
 Only fixed phase/outcome labels, elapsed durations and a numeric counter are logged. Trace parameters, hostnames, URLs, query strings, headers, token values, payloads and exception messages are never inspected or printed by this logger. Other debug loggers have their own privacy characteristics; share only the timing lines and sanitized relevant event-reader lines. Ordinary REST requests on the shared session are excluded by a task-local attempt context, rather than identifying requests by URL.
 
-This change adds observation without altering connection deadlines, token rotation, authentication, retry policy, heartbeat or session ownership. Synthetic loopback regressions verify DNS/connector/upgrade stalls, success, cancellation and privacy; no live outage was captured to establish the cause of #176.
+This change fixes the aggregate deadline policy and adds observation. Token rotation, authentication, retry policy, heartbeat and ownership of the account session/connector remain unchanged. Synthetic loopback regressions verify DNS/connector/upgrade stalls, success, cancellation and privacy; no live outage was captured to establish the cause of #176.
