@@ -177,6 +177,12 @@ class AlarmHub:
 
         self.close_jobs.append(self.config_entry.add_update_listener(_update_listener))
 
+        self._reconnect_attempts = 0
+        return True
+
+    @callback
+    def register_system_device(self) -> None:
+        """Register the system device only after this entry has claimed ownership."""
         device_registry = dr.async_get(self.hass)
         device_registry.async_get_or_create(
             config_entry_id=self.config_entry.entry_id,
@@ -186,9 +192,6 @@ class AlarmHub:
             entry_type=dr.DeviceEntryType.SERVICE,
             model="Security System",
         )
-
-        self._reconnect_attempts = 0
-        return True
 
     @callback
     def _remove_deleted_device(self, message: pyadc.EventBrokerMessage) -> None:

@@ -195,6 +195,14 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
             await hub.close()
             raise
 
+    # initialize() loads the account without mutating HA's device registry.
+    # A rejected duplicate must never leave a second service-device record.
+    try:
+        hub.register_system_device()
+    except Exception:
+        await hub.close()
+        raise
+
     auto_off_manager = AutoOffManager(hass, config_entry.entry_id)
     await auto_off_manager.async_load()
 
