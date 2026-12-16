@@ -140,3 +140,89 @@ async def test_repeated_failed_fetches_never_open_a_socket(monkeypatch):
     client._bridge.ws_connect.assert_not_called()
     assert client._token is None
     assert client._ws_endpoint is None
+
+
+@pytest.mark.parametrize("bad_result", [
+    ServiceUnavailable("synthetic"), UnexpectedResponse("synthetic"),
+    SimpleNamespace(value=None, metadata={"endpoint": ENDPOINT}),
+    SimpleNamespace(value=" \t", metadata={"endpoint": ENDPOINT}),
+])
+async def test_failed_token_during_planned_rotation_never_connects(bad_result, monkeypatch):
+    """Retire the old socket and skip an invalid replacement until recovery."""
+    client = make_client()
+    initial = SimpleNamespace(value="synthetic-initial-token", metadata={"endpoint": ENDPOINT})
+    recovered = SimpleNamespace(value=TOKEN, metadata={"endpoint": ENDPOINT})
+    client._bridge.get = AsyncMock(side_effect=[initial, bad_result, recovered])
+    monkeypatch.setattr(ws_module, "WS_TOKEN_LIFETIME_S", 0.01)
+    monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+    connections = []
+    closed = []
+
+    @contextlib.asynccontextmanager
+    async def connect(url):
+        connections.append(url)
+        if len(connections) == 2:
+            assert client._bridge.get.await_count == 3
+            assert len(closed) == 1
+        try:
+            yield MagicMock()
+        finally:
+            closed.append(url)
+
+    async def read(_socket):
+        if len(connections) == 1:
+            await asyncio.Event().wait()
+        raise asyncio.CancelledError
+
+    client._bridge.ws_connect = connect
+    client._read_messages = read
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await client._event_reader()
+    finally:
+        pending = list(client._background_tasks)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    assert connections == [
+        f"{ENDPOINT}/?f=1&auth=synthetic-initial-token",
+        f"{ENDPOINT}/?f=1&auth={TOKEN}",
+    ]
+    assert closed == connections
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_stalled_or_cancelled_fetch_never_starts_handshake(cancel, monkeypatch):
+    """Abort a pending token request without connecting with old credentials."""
+    client = make_client()
+    started = asyncio.Event()
+
+    async def fetch(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    client._bridge.get = AsyncMock(side_effect=fetch)
+    if cancel:
+        task = asyncio.create_task(client._event_reader())
+        await started.wait()
+        task.cancel()
+    else:
+        # After the first timed-out fetch, cancel the retry to stop the loop.
+        calls = 0
+
+        async def fetch_once(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise asyncio.CancelledError
+            await fetch()
+
+        client._bridge.get.side_effect = fetch_once
+        monkeypatch.setattr(ws_module, "WS_TOKEN_FETCH_TIMEOUT_S", 0.01)
+        monkeypatch.setattr(ws_module.random, "random", lambda: 0.0)
+        task = asyncio.create_task(client._event_reader())
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    client._bridge.ws_connect.assert_not_called()
+    assert client._token is None
+    assert client._ws_endpoint is None
