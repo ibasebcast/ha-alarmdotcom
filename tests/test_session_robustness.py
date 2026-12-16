@@ -339,11 +339,11 @@ async def test_a_network_error_during_setup_is_retried(hass: HomeAssistant) -> N
 
     with (
         patch(
-            "custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat.initialize",
+            "custom_components.alarmdotcom.hub._HAAlarmBridge.initialize",
             AsyncMock(side_effect=aiohttp.ServerDisconnectedError()),
         ),
         patch(
-            "custom_components.alarmdotcom.hub._AlarmBridgeWithHeartbeat.start_event_monitoring",
+            "custom_components.alarmdotcom.hub._HAAlarmBridge.start_event_monitoring",
             AsyncMock(),
         ),
         patch(

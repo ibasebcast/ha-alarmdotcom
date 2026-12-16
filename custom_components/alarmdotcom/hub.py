@@ -47,21 +47,13 @@ WS_MAX_RECONNECT_ATTEMPTS = 5
 # sessions out. Between two such reconnects the periodic refresh simply tries again later.
 REFRESH_AUTH_RECONNECT_MIN_INTERVAL_S = 10 * 60
 
-WS_HEARTBEAT_INTERVAL = 60  # seconds
-
 
 # Sign-in plus the first full device load. Some provider paths take tens of seconds per sign-in read (issue #157);
 # the old 10s bound turned a slow but working connection into an endless setup retry.
 INITIALIZE_TIMEOUT_S = 300
 
-class _AlarmBridgeWithHeartbeat(AlarmBridge):
-    """
-    AlarmBridge subclass that injects a WebSocket heartbeat.
-
-    aiohttp will send a PING frame every WS_HEARTBEAT_INTERVAL seconds and
-    close the connection if no PONG is received, triggering reconnection.
-    This catches silent drops that the library's HTTP-based keep-alive misses.
-    """
+class _HAAlarmBridge(AlarmBridge):
+    """Apply HA socket policies with app-style automatic ping disabled."""
 
     def __init__(self, *args: Any, hass: HomeAssistant, **kwargs: Any) -> None:
         """Retain HA's session factory for connection-specific HTTP budgets."""
@@ -76,7 +68,10 @@ class _AlarmBridgeWithHeartbeat(AlarmBridge):
             )
         if self._websession.closed or self._websession.connector is None:
             raise pyadc.NotInitialized("Cannot initiate WebSocket connection with a closed session.")
-        kwargs.setdefault("heartbeat", WS_HEARTBEAT_INTERVAL)
+        # Both app clients use pingInterval=0. Keep automatic client PINGs
+        # disabled while retaining automatic PONG replies to server PINGs.
+        kwargs.setdefault("heartbeat", None)
+        kwargs.setdefault("autoping", True)
         # ws_connect(timeout=...) controls WebSocket close/receive behavior,
         # not HTTP connect/read deadlines. Isolate the HTTP budget in a borrowed-
         # connector session; never mutate the shared REST session's timeout.
@@ -109,7 +104,7 @@ class AlarmHub:
         self.hass: HomeAssistant = hass
         self.config_entry: ConfigEntry = config_entry
 
-        self.api = _AlarmBridgeWithHeartbeat(
+        self.api = _HAAlarmBridge(
             hass=hass,
             username=config_entry.data[CONF_USERNAME],
             password=config_entry.data[CONF_PASSWORD],

@@ -87,7 +87,7 @@ async def test_socket_phase_budgets_and_shared_session_lifecycle(hass, monkeypat
         jar = aiohttp.CookieJar(unsafe=True)
         jar.update_cookies({"session": "synthetic-cookie"})
         async with aiohttp.ClientSession(connector=connector, cookie_jar=jar, headers={"X-Synthetic": "synthetic-header"}, timeout=aiohttp.ClientTimeout(total=7), trust_env=False) as source:
-            bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+            bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._HAAlarmBridge("synthetic", "synthetic", hass=hass)
             bridge._websession = source
             bridge.request_reconcile = MagicMock()
             if kind == "ha":
@@ -143,7 +143,7 @@ async def test_socket_phase_budgets_and_shared_session_lifecycle(hass, monkeypat
 async def test_ha_socket_session_borrows_actual_ha_connector(hass, monkeypatch):
     """Retain HA middleware/factory handling and leave the owning client open."""
     from_factory = hub_module.async_create_clientsession(hass, connector_owner=False)
-    bridge = hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge = hub_module._HAAlarmBridge("synthetic", "synthetic", hass=hass)
     bridge._websession = from_factory
     captured = []
 
@@ -173,7 +173,7 @@ async def test_ha_socket_session_borrows_actual_ha_connector(hass, monkeypatch):
 @pytest.mark.parametrize("state", ["missing", "closed"])
 async def test_no_socket_client_is_created_from_unavailable_account_session(hass, monkeypatch, kind, state):
     """Reject an unavailable owner before borrowing any connection resources."""
-    bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._HAAlarmBridge("synthetic", "synthetic", hass=hass)
     bridge._websession = None if state == "missing" else MagicMock(closed=True)
     create = MagicMock(side_effect=AssertionError("No client should be created"))
     if kind == "base":
@@ -208,19 +208,15 @@ async def test_one_socket_cleanup_preserves_another_and_logs_no_stream_data(hass
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     source = hub_module.async_create_clientsession(hass, connector_owner=False)
-    bridge = hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge = hub_module._HAAlarmBridge("synthetic", "synthetic", hass=hass)
     bridge._websession = source
     logger = "custom_components.alarmdotcom.websocket_timing"
     try:
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         base = f"http://127.0.0.1:{runner.addresses[0][1]}"
         with caplog.at_level(logging.DEBUG, logger=logger):
-            # Isolate connector ownership here. Direct aiohttp 3.14.5 can
-            # recreate a heartbeat timer during graceful close; that behavior
-            # reproduces without this bridge. Heartbeat passthrough is tested
-            # separately, and production heartbeat settings are unchanged.
-            async with bridge.ws_connect(base + "/socket?auth=" + secret, heartbeat=None) as second:
-                async with bridge.ws_connect(base + "/socket?auth=" + secret, heartbeat=None) as first:
+            async with bridge.ws_connect(base + "/socket?auth=" + secret) as second:
+                async with bridge.ws_connect(base + "/socket?auth=" + secret) as first:
                     await first.send_str("first")
                     assert await first.receive_str() == "first"
                 assert not second.closed
@@ -273,7 +269,7 @@ async def test_upgrade_read_budget_is_inactivity_not_total_time(hass, monkeypatc
 
     server = await asyncio.start_server(gradual_upgrade, "127.0.0.1", 0)
     source = hub_module.async_create_clientsession(hass, connector_owner=False)
-    bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+    bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._HAAlarmBridge("synthetic", "synthetic", hass=hass)
     bridge._websession = source
     try:
         started = time.monotonic()
@@ -285,3 +281,59 @@ async def test_upgrade_read_budget_is_inactivity_not_total_time(hass, monkeypatc
         source.detach()
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize("kind", ["base", "ha"])
+async def test_app_style_ping_policy_on_the_wire(hass, monkeypatch, kind):
+    """Send no periodic client PING but reply to server PING with matching PONG."""
+    pong_received = asyncio.Event()
+    control_frames = []
+
+    async def peer(request):
+        response = web.WebSocketResponse(autoping=False)
+        await response.prepare(request)
+        await response.send_str("ready")
+        async for message in response:
+            if message.type == aiohttp.WSMsgType.PING:
+                control_frames.append(("client_ping", message.data))
+                await response.pong(message.data)
+            elif message.type == aiohttp.WSMsgType.PONG:
+                control_frames.append(("client_pong", message.data))
+                pong_received.set()
+            elif message.type == aiohttp.WSMsgType.TEXT:
+                await response.ping(b"synthetic-server-challenge")
+                await response.send_str("marker")
+        return response
+
+    app = web.Application()
+    app.router.add_get("/", peer)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    source = hub_module.async_create_clientsession(hass, connector_owner=False)
+    bridge = AlarmBridge("synthetic", "synthetic") if kind == "base" else hub_module._HAAlarmBridge("synthetic", "synthetic", hass=hass)
+    bridge._websession = source
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        async with bridge.ws_connect(f"http://127.0.0.1:{runner.addresses[0][1]}/") as response:
+            assert await response.receive_str() == "ready"
+            # Flush any coalesced receive/heartbeat work before advancing time.
+            for _ in range(8):
+                await asyncio.sleep(0)
+            loop = asyncio.get_running_loop()
+            clock = loop.time
+            # Advance beyond the previous 60s heartbeat without waiting in
+            # real time. Restore the clock before closing any contexts.
+            with monkeypatch.context() as clock_patch:
+                clock_patch.setattr(loop, "time", lambda: clock() + 120)
+                for _ in range(8):
+                    await asyncio.sleep(0)
+                await response.send_str("probe")
+                assert await response.receive_str() == "marker"
+                await asyncio.wait_for(pong_received.wait(), timeout=2)
+                assert control_frames == [("client_pong", b"synthetic-server-challenge")]
+                assert not response.closed
+        assert not source.closed
+    finally:
+        source.detach()
+        await runner.cleanup()

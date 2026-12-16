@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.abc import AbstractResolver
 
 from custom_components.alarmdotcom import websocket_timing as timing
-from custom_components.alarmdotcom.hub import AlarmHub, _AlarmBridgeWithHeartbeat
+from custom_components.alarmdotcom.hub import AlarmHub, _HAAlarmBridge
 
 LOGGER = timing.__name__
 SECRET = "synthetic-token-never-log"
@@ -88,7 +88,7 @@ async def test_success_finishes_before_stream_and_resets_context(caplog):
     context.__aexit__ = AsyncMock(return_value=False)
     session.ws_connect.return_value = context
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
-        async with timing.timed_websocket_connect(session, URL, heartbeat=60) as result:
+        async with timing.timed_websocket_connect(session, URL, heartbeat=None, autoping=True) as result:
             assert result is response
             assert timing._CURRENT.get() is None
             assert "outcome=connected" in messages(caplog)[-1]
@@ -96,7 +96,7 @@ async def test_success_finishes_before_stream_and_resets_context(caplog):
             trace_context = timing._TraceContext()
             await timing._phase_callback("dns")(session, trace_context, PoisonParams())
         assert len(messages(caplog)) == 1
-    session.ws_connect.assert_called_once_with(URL, heartbeat=60)
+    session.ws_connect.assert_called_once_with(URL, heartbeat=None, autoping=True)
     context.__aexit__.assert_awaited_once()
 
 
@@ -146,9 +146,9 @@ async def test_hub_keeps_rest_session_timeout_unchanged(hass):
     assert "timeout" not in create.call_args.kwargs
 
 
-async def test_heartbeat_bridge_uses_timing_wrapper(hass):
-    """Preserve the bridge heartbeat while adding the handshake-only wrapper."""
-    bridge = _AlarmBridgeWithHeartbeat("synthetic", "synthetic", hass=hass)
+async def test_ha_bridge_disables_client_ping_and_preserves_server_pong(hass):
+    """Disable automatic PINGs, retain automatic PONG replies and phase timing."""
+    bridge = _HAAlarmBridge("synthetic", "synthetic", hass=hass)
     bridge._websession = MagicMock(closed=False)
     context = MagicMock()
     context.__aenter__ = AsyncMock(return_value="socket")
@@ -157,7 +157,7 @@ async def test_heartbeat_bridge_uses_timing_wrapper(hass):
     with patch("custom_components.alarmdotcom.hub.timed_websocket_connect", return_value=context) as connect, patch("custom_components.alarmdotcom.hub.async_create_clientsession", return_value=socket_session) as create:
         async with bridge.ws_connect(URL) as response:
             assert response == "socket"
-    connect.assert_called_once_with(socket_session, URL, heartbeat=60)
+    connect.assert_called_once_with(socket_session, URL, heartbeat=None, autoping=True)
     options = create.call_args.kwargs
     assert options["timeout"].connect == 10
     assert options["timeout"].sock_connect == 10
