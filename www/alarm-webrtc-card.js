@@ -32,6 +32,8 @@
 // Alarm.com WebRTC card: tokens are retrieved over authenticated HA websocket.
 
 class AlarmWebRTCCard extends HTMLElement {
+  static _diagnosticSerial = 0;
+
   constructor() {
     super();
     this._connected = false;
@@ -61,6 +63,7 @@ class AlarmWebRTCCard extends HTMLElement {
     this._lastMediaProgress = null;
     this._cancelSocketOpen = null;
     this._cancelIceGather = null;
+    this._diagnosticCard = ++AlarmWebRTCCard._diagnosticSerial;
     this._diagnosticStats = new WeakMap();
     this._diagnosticPending = new WeakSet();
   }
@@ -75,6 +78,8 @@ class AlarmWebRTCCard extends HTMLElement {
     // Explicit schema: never pass stats records, candidates, errors or arbitrary
     // strings to the console. Candidate IDs/addresses and credentials stay local.
     const safe = { event };
+    if (Number.isSafeInteger(this._diagnosticCard) && this._diagnosticCard > 0) safe.card = this._diagnosticCard;
+    if (Number.isSafeInteger(this._streamGeneration) && this._streamGeneration >= 0) safe.stream = this._streamGeneration;
     const enums = {
       ice_state: ["new", "checking", "connected", "completed", "disconnected", "failed", "closed"],
       connection_state: ["new", "connecting", "connected", "disconnected", "failed", "closed"],
@@ -82,14 +87,16 @@ class AlarmWebRTCCard extends HTMLElement {
       remote_candidate: ["host", "srflx", "prflx", "relay"],
       relay_protocol: ["udp", "tcp", "tls"],
       media_progress: ["advancing", "stalled", "suspended", "unavailable"],
-      stats_sample: ["baseline", "delta", "counter_reset", "unavailable"],
+      stats_sample: ["baseline", "delta", "counter_reset", "stream_changed", "unavailable"],
     };
     for (const [key, values] of Object.entries(enums)) {
       if (key in fields) safe[key] = values.includes(fields[key]) ? fields[key] : "unknown";
     }
     for (const key of ["bytes_received_delta", "frames_received_delta", "frames_decoded_delta", "packets_lost_delta", "stalled_ms", "sample_interval_ms", "error_code"]) {
-      if (key === "error_code" && (fields[key] < 300 || fields[key] > 799)) continue;
-      if (Number.isSafeInteger(fields[key]) && fields[key] >= 0) safe[key] = fields[key];
+      const value = fields[key];
+      if (!Number.isSafeInteger(value) || value < 0) continue;
+      if (key === "error_code" && (value < 300 || value > 799)) continue;
+      safe[key] = value;
     }
     console.debug("[AlarmWebRTC diagnostics]", JSON.stringify(safe));
   }
@@ -103,13 +110,21 @@ class AlarmWebRTCCard extends HTMLElement {
       let pair;
       const transports = [];
       const videoTransports = new Set();
+      const videoStreams = new Set();
+      let streamIdentityKnown = true;
       const totals = {};
+      const contributors = {};
       stats.forEach((record) => {
         if (record.type === "transport" && record.selectedCandidatePairId) transports.push(record);
         if (record.type !== "inbound-rtp" || record.isRemote || (record.kind !== "video" && record.mediaType !== "video")) return;
+        if (typeof record.id === "string" && record.id) videoStreams.add(record.id);
+        else streamIdentityKnown = false;
         if (record.transportId) videoTransports.add(record.transportId);
         for (const key of ["bytesReceived", "framesReceived", "framesDecoded", "packetsLost"]) {
-          if (Number.isSafeInteger(record[key]) && record[key] >= 0) totals[key] = (totals[key] || 0) + record[key];
+          if (Number.isSafeInteger(record[key]) && record[key] >= 0) {
+            totals[key] = (totals[key] || 0) + record[key];
+            (contributors[key] ||= new Set()).add(record.id);
+          }
         }
       });
       const pairIds = new Set(transports.filter((record) => !videoTransports.size || videoTransports.has(record.id)).map((record) => record.selectedCandidatePairId));
@@ -126,13 +141,18 @@ class AlarmWebRTCCard extends HTMLElement {
       const sampledAt = performance.now();
       const previousSample = this._diagnosticStats.get(pc);
       const previous = previousSample?.totals;
+      const streamsChanged = previousSample && (!streamIdentityKnown || !previousSample.streamIdentityKnown ||
+        videoStreams.size !== previousSample.videoStreams.size || [...videoStreams].some((id) => !previousSample.videoStreams.has(id)));
+      const countersChanged = previous && Object.keys({ ...previous, ...totals }).some((key) =>
+        !contributors[key] || !previousSample.contributors[key] || contributors[key].size !== previousSample.contributors[key].size ||
+        [...contributors[key]].some((id) => !previousSample.contributors[key].has(id)));
       if (previousSample) fields.sample_interval_ms = Math.max(0, Math.floor(sampledAt - previousSample.at));
-      fields.stats_sample = !Object.keys(totals).length ? "unavailable" : !previous ? "baseline" :
+      fields.stats_sample = !Object.keys(totals).length ? "unavailable" : !previous || !Object.keys(previous).length ? "baseline" : streamsChanged ? "stream_changed" : countersChanged ? "baseline" :
         Object.keys(totals).some((key) => Number.isSafeInteger(previous[key]) && totals[key] < previous[key]) ? "counter_reset" : "delta";
       for (const [key, name] of Object.entries({ bytesReceived: "bytes_received_delta", framesReceived: "frames_received_delta", framesDecoded: "frames_decoded_delta", packetsLost: "packets_lost_delta" })) {
-        if (previous && Number.isSafeInteger(totals[key]) && Number.isSafeInteger(previous[key]) && totals[key] >= previous[key]) fields[name] = totals[key] - previous[key];
+        if (fields.stats_sample === "delta" && Number.isSafeInteger(totals[key]) && Number.isSafeInteger(previous[key]) && totals[key] >= previous[key]) fields[name] = totals[key] - previous[key];
       }
-      this._diagnosticStats.set(pc, { totals, at: sampledAt });
+      this._diagnosticStats.set(pc, { totals, at: sampledAt, videoStreams, streamIdentityKnown, contributors });
       this._diagnostic("media_sample", fields);
     } catch {
       if (generation === this._streamGeneration && pc === this.pc) this._diagnostic("stats_unavailable");
@@ -188,6 +208,17 @@ class AlarmWebRTCCard extends HTMLElement {
 
   setConfig(config) {
     if (!config.entity) throw new Error("Entity required");
+    if (this.config && this.config.entity !== config.entity) {
+      // Tokens can change while the signaling host stays identical. Retire
+      // the old camera before requesting another entity's credentials.
+      clearTimeout(this._requestTimeout);
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+      this._requesting = false;
+      this._retryCount = 0;
+      this._retryWindow = [];
+      this._teardownStream();
+    }
     this.config = config;
     this._entityId = config.entity;
     this._requestSerial += 1;

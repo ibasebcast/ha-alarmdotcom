@@ -599,7 +599,7 @@ function syntheticStats(bytes, decoded) {
     ["private-local", { candidateType: "relay", relayProtocol: "tls", address: "synthetic-private-value", url: "turn:synthetic-private-value", username: "synthetic-private-value", credential: "synthetic-private-value" }],
     ["private-remote", { candidateType: "srflx", ip: "synthetic-private-value" }],
     ["private-audio-local", { candidateType: "host" }],
-    ["private-video", { type: "inbound-rtp", kind: "video", transportId: "private-video-transport", bytesReceived: bytes, framesReceived: 20, framesDecoded: decoded, packetsLost: 0, ssrc: "synthetic-private-value", codecId: "synthetic-private-value" }],
+    ["private-video", { id: "private-video", type: "inbound-rtp", kind: "video", transportId: "private-video-transport", bytesReceived: bytes, framesReceived: 20, framesDecoded: decoded, packetsLost: 0, ssrc: "synthetic-private-value", codecId: "synthetic-private-value" }],
     ["private-audio", { type: "inbound-rtp", kind: "audio", bytesReceived: 99999999, framesDecoded: 99999999 }],
   ]);
 }
@@ -639,7 +639,7 @@ test("diagnostic output is strictly allowlisted including malformed state and nu
   const secret = "synthetic-private-value";
   card._diagnostic("ice_state", { ice_state: secret, connection_state: { private: secret }, error_code: secret, frames_decoded_delta: NaN, url: secret, token: secret, headers: secret });
   const sample = JSON.parse(records[0][1]);
-  assert.deepEqual(sample, { event: "ice_state", ice_state: "unknown", connection_state: "unknown" });
+  assert.deepEqual(sample, { event: "ice_state", card: 1, stream: 0, ice_state: "unknown", connection_state: "unknown" });
   card._diagnostic(secret, { token: secret });
   card._log("Safe event", { token: secret });
   assert.equal(records.length, 2);
@@ -736,4 +736,111 @@ test("ambiguous selected transports and missing counters are reported as unknown
   assert.equal(sample.local_candidate, "unknown");
   assert.equal(sample.stats_sample, "unavailable");
   assert.equal(sample.bytes_received_delta, undefined);
+});
+
+
+test("anonymous card and stream counters distinguish simultaneous sessions without entity IDs", () => {
+  const { card, context, records } = diagnosticFixture();
+  const other = new card.constructor();
+  other.config = { debug: true };
+  other._entityId = "camera.synthetic-private-value";
+  card._diagnostic("ice_state", { ice_state: "connected" });
+  other._diagnostic("ice_state", { ice_state: "connected" });
+  card._streamGeneration++;
+  card._diagnostic("ice_state", { ice_state: "checking" });
+  const samples = records.map((args) => JSON.parse(args[1]));
+  assert.notEqual(samples[0].card, samples[1].card);
+  assert.equal(samples[0].card, samples[2].card);
+  assert.notEqual(samples[0].stream, samples[2].stream);
+  assert(!JSON.stringify(records).includes("synthetic-private-value"));
+});
+
+test("a replaced inbound RTP stream starts a new counter baseline even if its totals increased", async () => {
+  const { card, records } = diagnosticFixture();
+  let stats = syntheticStats(100, 10);
+  const peer = { getStats: async () => stats };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  stats = syntheticStats(1000, 100);
+  stats.get("private-video").id = "synthetic-private-replacement";
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  let sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "stream_changed");
+  assert.equal(sample.bytes_received_delta, undefined);
+  stats.get("private-video").bytesReceived = 1100;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.bytes_received_delta, 100);
+  assert(!JSON.stringify(records).includes("synthetic-private-replacement"));
+});
+
+test("unidentified inbound RTP streams cannot produce misleading cumulative deltas", async () => {
+  const { card, records } = diagnosticFixture();
+  const stats = syntheticStats(100, 10);
+  delete stats.get("private-video").id;
+  const peer = { getStats: async () => stats };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  stats.get("private-video").bytesReceived = 900;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  const sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "stream_changed");
+  assert.equal(sample.bytes_received_delta, undefined);
+});
+
+
+test("changing counter availability establishes a baseline instead of pretending video advanced", async () => {
+  const { card, records } = diagnosticFixture();
+  const stats = syntheticStats(100, 10);
+  stats.set("private-second", { id: "private-second", type: "inbound-rtp", kind: "video", transportId: "private-video-transport", bytesReceived: 100 });
+  const peer = { getStats: async () => stats };
+  card.pc = peer;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  stats.get("private-second").framesDecoded = 100;
+  await card._sampleDiagnostics(peer, card._streamGeneration, {});
+  const sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.stats_sample, "baseline");
+  assert.equal(sample.frames_decoded_delta, undefined);
+});
+
+test("changing camera entities retires the old media and fetches the new entity's credentials", () => {
+  const { card, timers } = loadCard();
+  card.config = { entity: "camera.old" };
+  card._secureConfig = { signallingServerUrl: "wss://same.example.test", cameraAuthToken: "old" };
+  card._connected = true;
+  card._requesting = true;
+  card._retryCount = 5;
+  let closed = 0, stopped = 0;
+  card.pc = { close: () => { closed++; } };
+  card.ws = { close: () => { closed++; } };
+  const video = { srcObject: { getTracks: () => [{ stop: () => { stopped++; } }] } };
+  card.querySelector = () => video;
+  card.renderPlaceholder = () => {};
+  card.setConfig({ entity: "camera.new" });
+  assert.equal(closed, 2);
+  assert.equal(stopped, 1);
+  assert.equal(card._secureConfig, null);
+  assert.equal(card._retryCount, 0);
+  assert.equal(card._requesting, false);
+  let requested;
+  card.hass = { states: { "camera.new": {} }, connection: { sendMessagePromise: (request) => { requested = request; return new Promise(() => {}); } } };
+  assert.equal(requested.entity_id, "camera.new");
+});
+
+test("same-camera configuration updates preserve the current media", () => {
+  const { card } = loadCard();
+  card.config = { entity: "camera.same" };
+  card._connected = true;
+  card.pc = { close: () => assert.fail("same camera must keep streaming") };
+  card.setConfig({ entity: "camera.same", debug: true });
+  assert.equal(card._connected, true);
+});
+
+
+test("malformed diagnostic numbers are rejected without coercion or private exceptions", () => {
+  const { card, records } = diagnosticFixture();
+  card._diagnostic("ice_candidate_error", { error_code: { valueOf: () => { throw new Error("synthetic-private-value"); } } });
+  const sample = JSON.parse(records.at(-1)[1]);
+  assert.equal(sample.error_code, undefined);
+  assert(!JSON.stringify(records).includes("synthetic-private-value"));
 });
