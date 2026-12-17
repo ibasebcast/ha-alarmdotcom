@@ -326,6 +326,10 @@ Still-image snapshots are requested when supported by the camera and Alarm.com e
 
 ### If live video is gray or the camera shows Inactive
 
+For camera-freeze troubleshooting, add `debug: true` to the Alarm.com card configuration and enable Debug/Verbose messages in the browser console. Records prefixed `[AlarmWebRTC diagnostics]` report ICE/connection states, selected local/remote candidate types (`relay` indicates TURN), the local relay protocol when available, numeric ICE candidate-error codes, media progress and per-sample video receive/decode counter deltas. `sample_interval_ms` gives the observation interval; `baseline`, `counter_reset` and `unavailable` distinguish absent or reset counters from zero progress. Missing or ambiguous candidate information is reported as `unknown`.
+
+Diagnostics do not log candidate addresses/IDs, hosts, URLs, credentials, headers, SDP, raw stats or exception text. Sampling is disabled unless card debugging is enabled, and does not change recovery behavior. These records help distinguish a stalled video renderer from a failing media/ICE path; an ICE error or a TURN relay alone does not prove credential expiry. They appear in the browser console, not the Home Assistant server log.
+
 The built-in Home Assistant camera view can show a still image when snapshots are available. For live video, use the bundled `custom:alarm-webrtc-card` shown above.
 
 1. Open **Live Video** on the Alarm.com website and try the same camera.

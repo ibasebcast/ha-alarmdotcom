@@ -61,11 +61,84 @@ class AlarmWebRTCCard extends HTMLElement {
     this._lastMediaProgress = null;
     this._cancelSocketOpen = null;
     this._cancelIceGather = null;
+    this._diagnosticStats = new WeakMap();
+    this._diagnosticPending = new WeakSet();
   }
 
   _log(...args) {
     // Never print stream configuration, tokens, or signaling payloads.
-    if (this.config?.debug) console.debug(`[AlarmWebRTC ${this._entityId || "unknown"}]`, args.length ? String(args[0]) : "event");
+    if (this.config?.debug) console.debug("[AlarmWebRTC]", args.length ? String(args[0]) : "event");
+  }
+
+  _diagnostic(event, fields = {}) {
+    if (!this.config?.debug || !["media_sample", "media_stall", "ice_state", "ice_candidate_error", "stats_unavailable"].includes(event)) return;
+    // Explicit schema: never pass stats records, candidates, errors or arbitrary
+    // strings to the console. Candidate IDs/addresses and credentials stay local.
+    const safe = { event };
+    const enums = {
+      ice_state: ["new", "checking", "connected", "completed", "disconnected", "failed", "closed"],
+      connection_state: ["new", "connecting", "connected", "disconnected", "failed", "closed"],
+      local_candidate: ["host", "srflx", "prflx", "relay"],
+      remote_candidate: ["host", "srflx", "prflx", "relay"],
+      relay_protocol: ["udp", "tcp", "tls"],
+      media_progress: ["advancing", "stalled", "suspended", "unavailable"],
+      stats_sample: ["baseline", "delta", "counter_reset", "unavailable"],
+    };
+    for (const [key, values] of Object.entries(enums)) {
+      if (key in fields) safe[key] = values.includes(fields[key]) ? fields[key] : "unknown";
+    }
+    for (const key of ["bytes_received_delta", "frames_received_delta", "frames_decoded_delta", "packets_lost_delta", "stalled_ms", "sample_interval_ms", "error_code"]) {
+      if (key === "error_code" && (fields[key] < 300 || fields[key] > 799)) continue;
+      if (Number.isSafeInteger(fields[key]) && fields[key] >= 0) safe[key] = fields[key];
+    }
+    console.debug("[AlarmWebRTC diagnostics]", JSON.stringify(safe));
+  }
+
+  async _sampleDiagnostics(pc, generation, media) {
+    if (!this.config?.debug || !pc || typeof pc.getStats !== "function" || this._diagnosticPending.has(pc)) return;
+    this._diagnosticPending.add(pc);
+    try {
+      const stats = await pc.getStats();
+      if (generation !== this._streamGeneration || pc !== this.pc || !this.config?.debug) return;
+      let pair;
+      const transports = [];
+      const videoTransports = new Set();
+      const totals = {};
+      stats.forEach((record) => {
+        if (record.type === "transport" && record.selectedCandidatePairId) transports.push(record);
+        if (record.type !== "inbound-rtp" || record.isRemote || (record.kind !== "video" && record.mediaType !== "video")) return;
+        if (record.transportId) videoTransports.add(record.transportId);
+        for (const key of ["bytesReceived", "framesReceived", "framesDecoded", "packetsLost"]) {
+          if (Number.isSafeInteger(record[key]) && record[key] >= 0) totals[key] = (totals[key] || 0) + record[key];
+        }
+      });
+      const pairIds = new Set(transports.filter((record) => !videoTransports.size || videoTransports.has(record.id)).map((record) => record.selectedCandidatePairId));
+      if (pairIds.size === 1) pair = stats.get([...pairIds][0]);
+      if (!videoTransports.size && !pairIds.size) {
+        const selected = [];
+        stats.forEach((record) => { if (record.type === "candidate-pair" && record.selected === true) selected.push(record); });
+        if (selected.length === 1) pair = selected[0];
+      }
+      const local = pair ? stats.get(pair.localCandidateId) : null;
+      const remote = pair ? stats.get(pair.remoteCandidateId) : null;
+      const fields = { ...media, ice_state: pc.iceConnectionState, connection_state: pc.connectionState,
+        local_candidate: local?.candidateType, remote_candidate: remote?.candidateType, relay_protocol: local?.relayProtocol };
+      const sampledAt = performance.now();
+      const previousSample = this._diagnosticStats.get(pc);
+      const previous = previousSample?.totals;
+      if (previousSample) fields.sample_interval_ms = Math.max(0, Math.floor(sampledAt - previousSample.at));
+      fields.stats_sample = !Object.keys(totals).length ? "unavailable" : !previous ? "baseline" :
+        Object.keys(totals).some((key) => Number.isSafeInteger(previous[key]) && totals[key] < previous[key]) ? "counter_reset" : "delta";
+      for (const [key, name] of Object.entries({ bytesReceived: "bytes_received_delta", framesReceived: "frames_received_delta", framesDecoded: "frames_decoded_delta", packetsLost: "packets_lost_delta" })) {
+        if (previous && Number.isSafeInteger(totals[key]) && Number.isSafeInteger(previous[key]) && totals[key] >= previous[key]) fields[name] = totals[key] - previous[key];
+      }
+      this._diagnosticStats.set(pc, { totals, at: sampledAt });
+      this._diagnostic("media_sample", fields);
+    } catch {
+      if (generation === this._streamGeneration && pc === this.pc) this._diagnostic("stats_unavailable");
+    } finally {
+      this._diagnosticPending.delete(pc);
+    }
   }
 
   // Several Alarm.com camera models offer H.264 at a profile-level-id (e.g. 4d4028,
@@ -372,6 +445,8 @@ class AlarmWebRTCCard extends HTMLElement {
         this.pc.ontrack = null;
         this.pc.onicecandidate = null;
         this.pc.oniceconnectionstatechange = null;
+        this.pc.onicecandidateerror = null;
+        this.pc.onconnectionstatechange = null;
         this.pc.close();
       } catch (e) {}
       this.pc = null;
@@ -468,12 +543,17 @@ class AlarmWebRTCCard extends HTMLElement {
       this._mediaTimer = null;
       const now = performance.now();
       const current = progress();
+      const advancing = current !== null && current !== previous;
       const suspend = !this.isConnected || document.hidden || (this._connected && video?.paused && !video.ended);
       if (!suspend && !suspended && current !== null && current !== previous) this._lastMediaProgress = now;
       if (suspend || suspended || (current !== null && current !== previous)) lastProgress = now;
       suspended = suspend;
       previous = current;
+      const media = { media_progress: suspend ? "suspended" : current === null ? "unavailable" : advancing ? "advancing" : "stalled",
+        stalled_ms: Math.max(0, Math.floor(now - lastProgress)) };
+      void this._sampleDiagnostics(this.pc, generation, media);
       if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null)) {
+        this._diagnostic("media_stall", { ...media, ice_state: this.pc?.iceConnectionState, connection_state: this.pc?.connectionState });
         this._scheduleRetry(this._connected ? "Video stalled" : "Stream startup timeout");
         return;
       }
@@ -558,6 +638,12 @@ class AlarmWebRTCCard extends HTMLElement {
       iceServers: config.iceServers || [],
     });
     this.pc = pc;
+    pc.onicecandidateerror = (event) => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
+    };
+    pc.onconnectionstatechange = () => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+    };
 
     const video = this.querySelector("video");
 
@@ -586,6 +672,7 @@ class AlarmWebRTCCard extends HTMLElement {
     pc.oniceconnectionstatechange = () => {
       if (generation !== this._streamGeneration) return;
       const s = pc.iceConnectionState;
+      this._diagnostic("ice_state", { ice_state: s, connection_state: pc.connectionState });
       this._log("Legacy ICE state", s);
       if (s === "disconnected" || s === "failed" || s === "closed") {
         this._teardownStream(false);
@@ -803,6 +890,12 @@ class AlarmWebRTCCard extends HTMLElement {
       iceServers: config.iceServers || [],
     });
     this.pc = pc;
+    pc.onicecandidateerror = (event) => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
+    };
+    pc.onconnectionstatechange = () => {
+      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+    };
 
     const video = this.querySelector("video");
 
@@ -831,6 +924,7 @@ class AlarmWebRTCCard extends HTMLElement {
     pc.oniceconnectionstatechange = () => {
       if (generation !== this._streamGeneration) return;
       const s = pc.iceConnectionState;
+      this._diagnostic("ice_state", { ice_state: s, connection_state: pc.connectionState });
       this._log("Janus ICE state", s);
       if (s === "disconnected" || s === "failed" || s === "closed") {
         this._teardownStream(false);
