@@ -447,3 +447,76 @@ async def test_unload_during_auth_repair_skips_metadata_retry(hass):
     await task
     assert camera._session.get_stream_info.await_count == 1
     camera.async_write_ha_state.assert_not_called()
+
+
+@pytest.mark.enable_socket
+@pytest.mark.parametrize("live_dashboard", [False, True])
+async def test_quiet_popup_close_releases_only_its_upstream_and_reopen_is_fresh(live_dashboard):
+    """Model Auto versus Live with real, independent local HTTP viewers."""
+    camera = make_camera()
+    opened = []
+    released = []
+
+    async def source(request):
+        index = len(opened)
+        opened.append(asyncio.Event())
+        released.append(asyncio.Event())
+        response = web.StreamResponse(headers={"Content-Type": CONTENT_TYPE})
+        await response.prepare(request)
+        await response.write(f"--frame\r\nContent-Type: image/jpeg\r\n\r\nframe-{index}\r\n".encode())
+        opened[index].set()
+        try:
+            # A quiet source is where write-only disconnect checks cannot run.
+            await asyncio.Event().wait()
+        finally:
+            released[index].set()
+        return response
+
+    source_app = web.Application()
+    source_app.router.add_get("/synthetic", source)
+    source_runner = web.AppRunner(source_app, handler_cancellation=True)
+    relay_app = web.Application()
+    relay_app.router.add_get("/synthetic", camera.handle_async_mjpeg_stream)
+    relay_runner = web.AppRunner(relay_app, handler_cancellation=True)
+    await source_runner.setup()
+    await relay_runner.setup()
+    responses = []
+    try:
+        await web.TCPSite(source_runner, "127.0.0.1", 0).start()
+        camera._session.get_mjpeg_url.return_value = URL(f"http://127.0.0.1:{source_runner.addresses[0][1]}/synthetic")
+        await web.TCPSite(relay_runner, "127.0.0.1", 0).start()
+        url = f"http://127.0.0.1:{relay_runner.addresses[0][1]}/synthetic"
+        async with aiohttp.ClientSession() as client:
+            if live_dashboard:
+                dashboard = await client.get(url)
+                responses.append(dashboard)
+                assert b"frame-0" in await dashboard.content.readany()
+            popup_index = int(live_dashboard)
+            popup = await client.get(url)
+            responses.append(popup)
+            assert f"frame-{popup_index}".encode() in await popup.content.readany()
+            popup.close()
+            await asyncio.wait_for(released[popup_index].wait(), 2)
+            if live_dashboard:
+                assert not released[0].is_set()
+            reopened = await client.get(url)
+            responses.append(reopened)
+            assert f"frame-{popup_index + 1}".encode() in await reopened.content.readany()
+            assert camera._session.get_mjpeg_url.await_count == popup_index + 2
+            reopened.close()
+            await asyncio.wait_for(released[popup_index + 1].wait(), 2)
+            if live_dashboard:
+                assert not released[0].is_set()
+                dashboard.close()
+                await asyncio.wait_for(released[0].wait(), 2)
+            for _ in range(20):
+                if not camera._mjpeg_tasks:
+                    break
+                await asyncio.sleep(0)
+            assert not camera._mjpeg_tasks
+    finally:
+        for response in responses:
+            response.close()
+        await camera._async_stop_mjpeg_streams()
+        await relay_runner.cleanup()
+        await source_runner.cleanup()
