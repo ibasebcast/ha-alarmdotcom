@@ -305,7 +305,7 @@ class WebSocketClient:
                 log.debug(
                     "[EVENT READER] Failed to authenticate WebSocket connection. This is likely due to a session timeout."
                 )
-            except (TimeoutError, aiohttp.ClientError, UnexpectedResponse) as err:
+            except (TimeoutError, aiohttp.ClientError, ServiceUnavailable, UnexpectedResponse) as err:
                 # status = 401 (HTTP):                      WebSocket Authentication failure
                 # errno = 104 (Socket errno.ECONNRESET):    Connection reset by peer
                 log.debug(
@@ -527,6 +527,7 @@ class WebSocketClient:
         log.info("Getting WebSocket token.")
 
         self._token = None
+        self._ws_endpoint = None
 
         try:
             response = await self._bridge.get(path="websockets/token", id=None, mini_response=True)
@@ -536,15 +537,19 @@ class WebSocketClient:
             raise
         except (ServiceUnavailable, UnexpectedResponse):
             log.debug("Failed to connect to Alarm.com when authenticating. Try again later.")
-            return
+            raise
 
-        try:
-            self._ws_endpoint = response.metadata["endpoint"]
-        except KeyError as err:
-            raise UnexpectedResponse("Failed to get WebSocket endpoint.") from err
+        metadata = getattr(response, "metadata", None)
+        endpoint = metadata.get("endpoint") if isinstance(metadata, dict) else None
+        token = getattr(response, "value", None)
+        if not isinstance(endpoint, str) or not endpoint.strip():
+            raise UnexpectedResponse("Failed to get WebSocket endpoint.")
+        if not isinstance(token, str) or not token.strip():
+            raise UnexpectedResponse("Failed to get WebSocket token.")
 
-        # Set token only after we have a valid websocket endpoint.
-        self._token = response.value
+        # Publish a complete pair only after both values have been validated.
+        self._ws_endpoint = endpoint
+        self._token = token
 
     async def _reload_session_context(self) -> None:
         """Check if we are still logged in."""
