@@ -56,6 +56,7 @@ class AlarmWebRTCCard extends HTMLElement {
     this._entityId = null;
     this._disconnectGrace = null;
     this._streamGeneration = 0;
+    this._mediaTimer = null;
   }
 
   _log(...args) {
@@ -346,6 +347,8 @@ class AlarmWebRTCCard extends HTMLElement {
   _teardownStream(resetConfig = true) {
     // Invalidate old callbacks before closing: a late close must not kill a replacement stream.
     this._streamGeneration += 1;
+    clearTimeout(this._mediaTimer);
+    this._mediaTimer = null;
     clearTimeout(this._stableTimer);
     this._stableTimer = null;
     if (this._janusKeepalive) {
@@ -409,12 +412,61 @@ class AlarmWebRTCCard extends HTMLElement {
     }
   }
 
+  _startMediaMonitor(generation) {
+    // ICE/signaling can remain connected after video freezes. Check decoded
+    // frame progress, falling back to the media clock on older browsers.
+    // These browser recovery budgets are not vendor credential lifetimes.
+    clearTimeout(this._mediaTimer);
+    const video = this.querySelector("video");
+    const progress = () => {
+      try {
+        const frames = video?.getVideoPlaybackQuality?.().totalVideoFrames;
+        if (Number.isFinite(frames)) return frames;
+      } catch { /* Older media implementations may not expose frame counts. */ }
+      if (Number.isFinite(video?.webkitDecodedFrameCount)) return video.webkitDecodedFrameCount;
+      return Number.isFinite(video?.currentTime) ? video.currentTime : null;
+    };
+    let previous = progress();
+    let lastProgress = Date.now();
+    let suspended = false;
+    const check = () => {
+      if (generation !== this._streamGeneration) return;
+      this._mediaTimer = null;
+      const now = Date.now();
+      const current = progress();
+      const suspend = !this.isConnected || document.hidden || (this._connected && video?.paused && !video.ended);
+      if (suspend || suspended || (current !== null && current !== previous)) lastProgress = now;
+      suspended = suspend;
+      previous = current;
+      if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null)) {
+        this._scheduleRetry(this._connected ? "Video stalled" : "Stream startup timeout");
+        return;
+      }
+      this._mediaTimer = setTimeout(check, 5000);
+    };
+    this._mediaTimer = setTimeout(check, 5000);
+  }
+
+  _signalingHandler(generation, handler) {
+    // Event dispatch does not await promises. Consume negotiation failures so
+    // rejected SDP cannot leave a stuck peer or leak payloads via the console.
+    return async (event) => {
+      if (generation !== this._streamGeneration) return;
+      try {
+        await handler(event);
+      } catch {
+        if (generation === this._streamGeneration) this._scheduleRetry("Signaling negotiation failed");
+      }
+    };
+  }
+
   async startStream(config) {
     if (this._connecting) return;
 
     this._connecting = true;
     const generation = this._streamGeneration;
     this._currentConfig = config;
+    this._startMediaMonitor(generation);
 
     this._log("Starting stream");
 
@@ -521,7 +573,7 @@ class AlarmWebRTCCard extends HTMLElement {
       this._log("Legacy WS error", err);
     };
 
-    ws.onmessage = async (msg) => {
+    ws.onmessage = this._signalingHandler(generation, async (msg) => {
       if (generation !== this._streamGeneration) return;
       if (msg.data.startsWith("HELLO")) {
         ws.send(`START_SESSION ${config.cameraAuthToken}`);
@@ -581,6 +633,7 @@ class AlarmWebRTCCard extends HTMLElement {
           }
         });
 
+        if (generation !== this._streamGeneration || pc !== this.pc) return;
         ws.send(
           JSON.stringify({
             to: data.from,
@@ -597,7 +650,7 @@ class AlarmWebRTCCard extends HTMLElement {
           this._log("Failed to add ICE candidate", e);
         }
       }
-    };
+    });
 
     ws.onclose = () => {
       if (generation !== this._streamGeneration) return;
@@ -774,7 +827,7 @@ class AlarmWebRTCCard extends HTMLElement {
       this._log("Janus WS error", err);
     };
 
-    ws.onmessage = async (event) => {
+    ws.onmessage = this._signalingHandler(generation, async (event) => {
       if (generation !== this._streamGeneration) return;
       let msg;
       try {
@@ -876,7 +929,7 @@ class AlarmWebRTCCard extends HTMLElement {
         if (pluginData?.error) {
           this._log("Janus plugin error", pluginData.error_code, pluginData.error);
           this._teardownStream(false);
-          this._scheduleRetry(`Plugin error ${pluginData.error_code}`);
+          this._scheduleRetry("Janus plugin error");
           return;
         }
         // Non-error events (e.g. status updates) — fall through to JSEP check below
@@ -949,7 +1002,7 @@ class AlarmWebRTCCard extends HTMLElement {
         this._scheduleRetry("Janus error");
         return;
       }
-    };
+    });
 
     pc.onicecandidate = (e) => {
       if (generation !== this._streamGeneration) return;

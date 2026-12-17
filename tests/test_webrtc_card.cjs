@@ -6,12 +6,15 @@ const fs = require("node:fs");
 
 function loadCard() {
   const timers = new Map();
+  const delays = new Map();
+  const clock = { now: 1000000 };
   let serial = 0;
   let Card;
   const document = {};
   const context = {
     HTMLElement: class {}, document, console,
-    setTimeout: (fn) => { timers.set(++serial, fn); return serial; },
+    Date: class extends Date { static now() { return clock.now; } },
+    setTimeout: (fn, delay) => { timers.set(++serial, fn); delays.set(serial, delay); return serial; },
     clearTimeout: (id) => timers.delete(id),
     clearInterval: () => {},
     customElements: { get: () => undefined, define: (_name, cls) => { Card = cls; } },
@@ -19,7 +22,7 @@ function loadCard() {
   vm.runInNewContext(fs.readFileSync("custom_components/alarmdotcom/www/alarm-webrtc-card.js", "utf8"), context);
   const card = new Card();
   card.isConnected = true;
-  return { card, timers, document, context };
+  return { card, timers, delays, clock, document, context };
 }
 
 test("rotation preserves the current stream and resumes the same video", () => {
@@ -325,3 +328,141 @@ test("manual and bundled camera cards ship the same retry behavior", () => {
     fs.readFileSync("custom_components/alarmdotcom/www/alarm-webrtc-card.js", "utf8"),
   );
 });
+
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} connected but frozen video requests a fresh bounded session`, async () => {
+    const { card, timers, clock } = loadCard();
+    const video = { currentTime: 1, paused: false };
+    card.querySelector = () => video;
+    card._startLegacy = card._startJanus = async () => {};
+    let retries = [];
+    card._scheduleRetry = (reason) => retries.push(reason);
+    await card.startStream({ streamType: transport });
+    card._connected = true;
+    clock.now += 35000;
+    timers.get(card._mediaTimer)();
+    assert.deepEqual(retries, ["Video stalled"]);
+  });
+}
+
+test("signaling open without media has a bounded startup deadline", async () => {
+  const { card, timers, clock } = loadCard();
+  card.querySelector = () => ({ currentTime: 0, paused: true });
+  card._startLegacy = async () => {};
+  let reason;
+  card._scheduleRetry = (value) => { reason = value; };
+  await card.startStream({});
+  clock.now += 35000;
+  timers.get(card._mediaTimer)();
+  assert.equal(reason, "Stream startup timeout");
+});
+
+test("advancing decoded frames keep a healthy long-running stream open", async () => {
+  const { card, timers, clock } = loadCard();
+  let frames = 0;
+  card.querySelector = () => ({ paused: false, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames }) });
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("healthy media must not reconnect");
+  await card.startStream({});
+  card._connected = true;
+  for (let i = 0; i < 120; i++) {
+    clock.now += 5000;
+    frames++;
+    timers.get(card._mediaTimer)();
+  }
+});
+
+test("background tabs and paused video do not consume the media retry budget", async () => {
+  const { card, timers, clock, document } = loadCard();
+  const video = { currentTime: 1, paused: false };
+  card.querySelector = () => video;
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("suspended rendering is not transport failure");
+  await card.startStream({});
+  card._connected = true;
+  document.hidden = true;
+  clock.now += 100000;
+  timers.get(card._mediaTimer)();
+  document.hidden = false;
+  clock.now += 100000;
+  timers.get(card._mediaTimer)();
+  video.paused = true;
+  clock.now += 100000;
+  timers.get(card._mediaTimer)();
+});
+
+test("teardown cancels media monitoring and old callbacks cannot retry a replacement", async () => {
+  const { card, timers, clock } = loadCard();
+  card.querySelector = () => ({ currentTime: 1, paused: false });
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("retired stream must stay retired");
+  await card.startStream({});
+  const id = card._mediaTimer;
+  const stale = timers.get(id);
+  card._teardownStream();
+  assert.equal(timers.has(id), false);
+  clock.now += 100000;
+  stale();
+});
+
+
+test("frozen media closes old transports and requests new credentials through bounded retry", async () => {
+  const { card, timers, clock } = loadCard();
+  card.config = { entity: "camera.synthetic" };
+  card._secureConfig = { private: "old-secret" };
+  card.querySelector = () => ({ currentTime: 1, paused: false });
+  card.renderPlaceholder = () => {};
+  card._startLegacy = async () => {};
+  let closed = 0;
+  let requested = 0;
+  card._hass = { connection: { sendMessagePromise: () => { requested++; return new Promise(() => {}); } } };
+  await card.startStream({});
+  card.pc = { close: () => { closed++; } };
+  card.ws = { close: () => { closed++; } };
+  card._connected = true;
+  clock.now += 35000;
+  timers.get(card._mediaTimer)();
+  assert.equal(closed, 2);
+  assert.equal(card._secureConfig, null);
+  assert.equal(card._retryCount, 1);
+  assert.equal(card._mediaTimer, null);
+  timers.get(card._retryTimer)();
+  assert.equal(requested, 1);
+});
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} SDP rejection is consumed privately and retires the session`, async () => {
+    const { card, context } = loadCard();
+    let ws;
+    context.WebSocket = class {
+      static OPEN = 1;
+      constructor() { ws = this; this.readyState = 1; }
+      close() {}
+      send() {}
+    };
+    context.RTCPeerConnection = class {
+      async setRemoteDescription(description) { this.remoteDescription = description; }
+      async createAnswer() { throw new Error("synthetic-secret-sdp"); }
+      close() {}
+    };
+    card.querySelector = () => ({});
+    card._isAppleClient = () => false;
+    const messages = [];
+    context.console = { debug: (...args) => messages.push(args.join(" ")) };
+    card.config = { debug: true };
+    card.renderPlaceholder = () => {};
+    if (transport === "janus") {
+      card._openJanusWebSocket = async () => new context.WebSocket();
+      await card._startJanus({});
+    } else {
+      await card._startLegacy({});
+    }
+    const description = { type: "offer", sdp: "synthetic-secret-sdp" };
+    await ws.onmessage({ data: JSON.stringify(transport === "janus" ? { jsep: description } : { sdp: description }) });
+    assert.equal(card.pc, null);
+    assert.equal(card.ws, null);
+    assert.equal(card._retryCount, 1);
+    assert(!messages.join(" ").includes("synthetic-secret-sdp"));
+  });
+}
