@@ -651,3 +651,66 @@ async def test_native_ha_state_publishes_fresh_viewer_and_snapshot_urls(hass, ha
     assert after.attributes["entity_picture"] != before.attributes["entity_picture"]
     assert "synthetic%2Fsecret" not in str(after.attributes)
     camera._session.ensure_login.assert_not_awaited()
+
+
+async def test_delayed_previous_url_cannot_invalidate_the_current_native_url(hass):
+    """HA accepts the previous URL token; its late close must stay in that cohort."""
+    camera = make_camera()
+    camera.hass = hass
+    old = camera.access_tokens[-1]
+    camera.async_update_token()
+    current = camera.access_tokens[-1]
+    request = MagicMock()
+    request.query = {"token": old}
+    ready = asyncio.Event()
+    _, _, _, context, relay = relay_context()
+
+    async def blocked(_chunk):
+        ready.set()
+        await asyncio.Event().wait()
+
+    relay.write.side_effect = blocked
+    with patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context), patch("custom_components.alarmdotcom.camera.web.StreamResponse", return_value=relay):
+        viewer = asyncio.create_task(camera.handle_async_mjpeg_stream(request))
+        await ready.wait()
+        viewer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await viewer
+    assert camera.access_tokens[-1] == current
+    camera.async_write_ha_state.assert_not_called()
+
+
+async def test_upstream_reset_obeys_source_failure_cooldown(hass):
+    """An upstream reset is not a user close and cannot bypass failure limits."""
+    camera = make_camera()
+    camera.hass = hass
+    camera._last_mjpeg_viewer_refresh = 100
+    old = camera.access_tokens[-1]
+    upstream, _, _, context, relay = relay_context()
+
+    async def reset(_size):
+        yield b"synthetic frame"
+        raise ConnectionResetError(PROXY)
+
+    upstream.content.iter_chunked = reset
+    with patch("custom_components.alarmdotcom.camera.monotonic", return_value=101), patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context), patch("custom_components.alarmdotcom.camera.web.StreamResponse", return_value=relay):
+        await camera.handle_async_mjpeg_stream(MagicMock())
+    assert camera.access_tokens[-1] == old
+    camera.async_write_ha_state.assert_not_called()
+    assert not camera._mjpeg_tasks
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError, BrokenPipeError])
+async def test_client_write_disconnect_allows_immediate_reopen(hass, error):
+    """A browser write failure can refresh even inside the source cooldown."""
+    camera = make_camera()
+    camera.hass = hass
+    camera._last_mjpeg_viewer_refresh = 100
+    old = camera.access_tokens[-1]
+    _, _, _, context, relay = relay_context()
+    relay.write.side_effect = error(PROXY)
+    with patch("custom_components.alarmdotcom.camera.monotonic", return_value=101), patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context), patch("custom_components.alarmdotcom.camera.web.StreamResponse", return_value=relay):
+        await camera.handle_async_mjpeg_stream(MagicMock())
+    assert camera.access_tokens[-1] != old
+    camera.async_write_ha_state.assert_called_once()
+    assert not camera._mjpeg_tasks

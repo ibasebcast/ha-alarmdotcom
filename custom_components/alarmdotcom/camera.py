@@ -361,7 +361,8 @@ class AlarmDotComCamera(Camera):
         if task is None:
             return web.Response(status=503)
         self._mjpeg_tasks.add(task)
-        native_token = self.access_tokens[-1]
+        request_token = request.query.get("token")
+        native_token = request_token if isinstance(request_token, str) else self.access_tokens[-1]
         stream_generation = self._stream_generation
         failed = False
         response: web.StreamResponse | None = None
@@ -397,17 +398,21 @@ class AlarmDotComCamera(Camera):
                 })
                 await relay.prepare(request)
                 response = relay
-                async for chunk in upstream.content.iter_chunked(16384):
-                    await response.write(chunk)
                 failed = True
+                async for chunk in upstream.content.iter_chunked(16384):
+                    try:
+                        await response.write(chunk)
+                    except (ConnectionResetError, BrokenPipeError):
+                        failed = False
+                        raise
                 return response
         except asyncio.CancelledError:
+            failed = False
             raise
         except Exception as err:
             # Exception messages may contain signed URLs. Once headers are
             # sent, terminate this response instead of trying to send a 502.
             _LOGGER.debug("MJPEG stream ended (%s)", type(err).__name__)
-            failed = not isinstance(err, (ConnectionResetError, BrokenPipeError))
             if response is not None:
                 response.force_close()
                 return response
