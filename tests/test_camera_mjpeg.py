@@ -520,3 +520,134 @@ async def test_quiet_popup_close_releases_only_its_upstream_and_reopen_is_fresh(
         await camera._async_stop_mjpeg_streams()
         await relay_runner.cleanup()
         await source_runner.cleanup()
+
+
+async def test_native_viewer_url_changes_after_source_end_without_another_vendor_login(hass):
+    """A retained native player gets a different supported HA stream URL."""
+    camera = make_camera()
+    camera.hass = hass
+    camera.entity_id = "camera.synthetic"
+    old_token = camera.access_tokens[-1]
+    _, _, _, context, relay = relay_context()
+    with patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context), patch("custom_components.alarmdotcom.camera.web.StreamResponse", return_value=relay):
+        await camera.handle_async_mjpeg_stream(MagicMock())
+    assert camera.access_tokens[-1] != old_token
+    camera.async_write_ha_state.assert_called_once()
+    camera._session.ensure_login.assert_not_awaited()
+    assert camera._session.get_mjpeg_url.await_count == 1
+
+
+async def test_native_viewer_refresh_coalesces_closed_siblings_and_bounds_source_failure(hass):
+    """Publishing a new URL cannot make stale sibling closes rotate it again."""
+    camera = make_camera()
+    camera.hass = hass
+    old = camera.access_tokens[-1]
+    generation = camera._stream_generation
+    camera._refresh_mjpeg_viewer_url(old, generation, failed=True)
+    new = camera.access_tokens[-1]
+    assert new != old
+    camera._refresh_mjpeg_viewer_url(old, generation, failed=False)
+    camera._refresh_mjpeg_viewer_url(new, generation, failed=True)
+    assert camera.access_tokens[-1] == new
+    camera.async_write_ha_state.assert_called_once()
+
+
+async def test_native_viewer_refresh_skips_removed_generation_and_turned_off(hass):
+    """Turn-off and unload do not restart a native viewer through state updates."""
+    camera = make_camera()
+    camera.hass = hass
+    old = camera.access_tokens[-1]
+    camera._refresh_mjpeg_viewer_url(old, camera._stream_generation - 1, failed=False)
+    camera._turned_off = True
+    camera._refresh_mjpeg_viewer_url(old, camera._stream_generation, failed=False)
+    assert camera.access_tokens[-1] == old
+    camera.async_write_ha_state.assert_not_called()
+
+
+async def test_closing_native_viewer_refreshes_url_and_releases_its_stream(hass):
+    """A canceled browser consumer publishes a fresh native URL for reopen."""
+    camera = make_camera()
+    camera.hass = hass
+    camera.entity_id = "camera.synthetic"
+    old = camera.access_tokens[-1]
+    ready = asyncio.Event()
+    _, download, _, context, relay = relay_context()
+
+    async def blocked(_chunk):
+        ready.set()
+        await asyncio.Event().wait()
+
+    relay.write.side_effect = blocked
+    with patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context), patch("custom_components.alarmdotcom.camera.web.StreamResponse", return_value=relay):
+        viewer = asyncio.create_task(camera.handle_async_mjpeg_stream(MagicMock()))
+        await ready.wait()
+        viewer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await viewer
+    assert camera.access_tokens[-1] != old
+    camera.async_write_ha_state.assert_called_once()
+    download.__aexit__.assert_awaited_once()
+    context.__aexit__.assert_awaited_once()
+    assert not camera._mjpeg_tasks
+
+
+async def test_native_url_refresh_is_not_triggered_by_rejected_proxy(hass):
+    """An unavailable source must not turn state updates into a retry loop."""
+    camera = make_camera()
+    camera.hass = hass
+    old = camera.access_tokens[-1]
+    _, _, _, context, _ = relay_context(status=403)
+    with patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context):
+        assert (await camera.handle_async_mjpeg_stream(MagicMock())).status == 502
+    assert camera.access_tokens[-1] == old
+    camera.async_write_ha_state.assert_not_called()
+
+
+async def test_repeated_source_failure_cooldown_can_recover_later(hass):
+    """Source EOF retries remain bounded without permanently disabling refresh."""
+    camera = make_camera()
+    camera.hass = hass
+    with patch("custom_components.alarmdotcom.camera.monotonic", side_effect=[100, 101, 131]):
+        camera._refresh_mjpeg_viewer_url(camera.access_tokens[-1], camera._stream_generation, failed=True)
+        first = camera.access_tokens[-1]
+        camera._refresh_mjpeg_viewer_url(first, camera._stream_generation, failed=True)
+        assert camera.access_tokens[-1] == first
+        camera._refresh_mjpeg_viewer_url(first, camera._stream_generation, failed=True)
+    assert camera.access_tokens[-1] != first
+    assert camera.async_write_ha_state.call_count == 2
+
+
+async def test_native_url_refresh_does_not_log_tokens_or_signed_urls(hass, caplog):
+    """Native cache invalidation never discloses HA or vendor credentials."""
+    camera = make_camera()
+    camera.hass = hass
+    old = camera.access_tokens[-1]
+    _, _, _, context, relay = relay_context()
+    relay.write.side_effect = TimeoutError(PROXY)
+    with caplog.at_level("DEBUG"), patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context), patch("custom_components.alarmdotcom.camera.web.StreamResponse", return_value=relay):
+        await camera.handle_async_mjpeg_stream(MagicMock())
+    assert old not in caplog.text
+    assert camera.access_tokens[-1] not in caplog.text
+    assert "synthetic%2Fsecret" not in caplog.text
+
+
+async def test_native_ha_state_publishes_fresh_viewer_and_snapshot_urls(hass, hass_client):
+    """Exercise the public Camera token API through HA's real state writer."""
+    assert await async_setup_component(hass, "camera", {})
+    camera = make_camera()
+    del camera.async_write_ha_state
+    camera._on_demand = True
+    await hass.data["camera"].async_add_entities([camera])
+    await hass.async_block_till_done()
+    before = hass.states.get(camera.entity_id)
+    client = await hass_client()
+    _, _, _, context, _ = relay_context()
+    with patch("custom_components.alarmdotcom.camera.aiohttp.ClientSession", return_value=context):
+        response = await client.get(f"/api/camera_proxy_stream/{camera.entity_id}")
+        assert response.status == 200
+        await response.read()
+    after = hass.states.get(camera.entity_id)
+    assert after.attributes["access_token"] != before.attributes["access_token"]
+    assert after.attributes["entity_picture"] != before.attributes["entity_picture"]
+    assert "synthetic%2Fsecret" not in str(after.attributes)
+    camera._session.ensure_login.assert_not_awaited()
