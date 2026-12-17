@@ -10,10 +10,15 @@ function loadCard() {
   const clock = { now: 1000000 };
   let serial = 0;
   let Card;
-  const document = {};
+  const listeners = new Map();
+  const document = {
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: (name, fn) => { if (listeners.get(name) === fn) listeners.delete(name); },
+  };
   const context = {
     HTMLElement: class {}, document, console,
     Date: class extends Date { static now() { return clock.now; } },
+    performance: { now: () => clock.now },
     setTimeout: (fn, delay) => { timers.set(++serial, fn); delays.set(serial, delay); return serial; },
     clearTimeout: (id) => timers.delete(id),
     clearInterval: () => {},
@@ -22,7 +27,7 @@ function loadCard() {
   vm.runInNewContext(fs.readFileSync("custom_components/alarmdotcom/www/alarm-webrtc-card.js", "utf8"), context);
   const card = new Card();
   card.isConnected = true;
-  return { card, timers, delays, clock, document, context };
+  return { card, timers, delays, clock, document, context, listeners };
 }
 
 test("rotation preserves the current stream and resumes the same video", () => {
@@ -218,14 +223,24 @@ test("brief connections cannot renew the retry budget indefinitely", () => {
   assert.equal(card._stableTimer, null);
 });
 
-test("retry count resets only after a stable live connection", () => {
-  const { card, timers } = loadCard();
+test("retry count resets only after a stable live connection", async () => {
+  const { card, timers, clock } = loadCard();
+  const video = { currentTime: 0, paused: false };
+  card.querySelector = () => video;
+  card._startLegacy = async () => {};
+  await card.startStream({});
   card._retryCount = 3;
   card.pc = { iceConnectionState: "connected", close() {} };
   card._markConnected();
   assert.equal(card._retryCount, 3);
+  for (let i = 0; i < 6; i++) {
+    clock.now += 5000;
+    video.currentTime += 5;
+    timers.get(card._mediaTimer)();
+  }
   timers.get(card._stableTimer)();
   assert.equal(card._retryCount, 0);
+  card._teardownStream();
 });
 
 test("late stability callback cannot reset a replacement stream's budget", () => {
@@ -464,5 +479,103 @@ for (const transport of ["legacy", "janus"]) {
     assert.equal(card.ws, null);
     assert.equal(card._retryCount, 1);
     assert(!messages.join(" ").includes("synthetic-secret-sdp"));
+  });
+}
+
+
+test("teardown releases displayed remote tracks and the video attachment", () => {
+  const { card } = loadCard();
+  let stopped = 0;
+  let paused = 0;
+  const video = { srcObject: { getTracks: () => [{ stop: () => { stopped++; } }] }, pause: () => { paused++; } };
+  card.querySelector = () => video;
+  card._teardownStream();
+  assert.equal(stopped, 1);
+  assert.equal(paused, 1);
+  assert.equal(video.srcObject, null);
+});
+
+test("teardown cancels a Janus socket before it opens and clears its timeout", async () => {
+  const { card, context, timers } = loadCard();
+  let socket;
+  let closed = 0;
+  context.WebSocket = class { constructor() { socket = this; } close() { closed++; } };
+  const opening = card._connectJanusWebSocket("wss://synthetic.test");
+  const rejected = assert.rejects(opening);
+  card._teardownStream();
+  await rejected;
+  assert.equal(closed, 1);
+  assert.equal(timers.size, 0);
+  assert.equal(socket.onopen, null);
+});
+
+test("successful Janus opening clears its establishment timeout", async () => {
+  const { card, context, timers } = loadCard();
+  let socket;
+  context.WebSocket = class { constructor() { socket = this; } close() {} };
+  const opening = card._connectJanusWebSocket("wss://synthetic.test");
+  socket.onopen();
+  await opening;
+  assert.equal(timers.size, 0);
+});
+
+test("a hidden tab that resumes between timer samples gets a fresh observation window", async () => {
+  const { card, timers, clock, document, listeners } = loadCard();
+  card.querySelector = () => ({ currentTime: 1, paused: false });
+  card._startLegacy = async () => {};
+  card._scheduleRetry = () => assert.fail("tab resume must not immediately retry");
+  await card.startStream({});
+  card._connected = true;
+  document.hidden = true;
+  listeners.get("visibilitychange")();
+  clock.now += 100000;
+  document.hidden = false;
+  listeners.get("visibilitychange")();
+  timers.get(card._mediaTimer)();
+  card._teardownStream();
+  assert.equal(listeners.size, 0);
+});
+
+test("a peer without media progress cannot reset its retry budget", () => {
+  const { card, timers } = loadCard();
+  card.pc = { iceConnectionState: "connected", close() {} };
+  card._retryCount = 3;
+  card._markConnected();
+  timers.get(card._stableTimer)();
+  assert.equal(card._retryCount, 3);
+});
+
+
+for (const outcome of ["teardown", "timeout", "complete"]) {
+  test(`legacy ICE gathering ${outcome} releases its listener and timer`, async () => {
+    const { card, context, timers } = loadCard();
+    const listeners = new Map();
+    let peer;
+    let socket;
+    const sent = [];
+    context.RTCPeerConnection = class {
+      constructor() { peer = this; this.iceGatheringState = "gathering"; }
+      async setRemoteDescription(description) { this.remoteDescription = description; }
+      async createAnswer() { return { type: "answer", sdp: "synthetic" }; }
+      async setLocalDescription(answer) { this.localDescription = answer; }
+      addEventListener(name, fn) { listeners.set(name, fn); }
+      removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); }
+      close() {}
+    };
+    context.WebSocket = class { constructor() { socket = this; } send(value) { sent.push(value); } close() {} };
+    card.querySelector = () => ({});
+    card._isAppleClient = () => false;
+    await card._startLegacy({});
+    const handling = socket.onmessage({ data: JSON.stringify({ sdp: { type: "offer", sdp: "synthetic" } }) });
+    for (let i = 0; i < 20 && !listeners.size; i++) await Promise.resolve();
+    assert.equal(listeners.size, 1);
+    if (outcome === "teardown") card._teardownStream();
+    else if (outcome === "timeout") [...timers.values()][0]();
+    else { peer.iceGatheringState = "complete"; listeners.get("icegatheringstatechange")(); }
+    await handling;
+    assert.equal(listeners.size, 0);
+    assert.equal(timers.size, 0);
+    assert.equal(card._cancelIceGather, null);
+    assert.equal(sent.length, outcome === "teardown" ? 0 : 1);
   });
 }

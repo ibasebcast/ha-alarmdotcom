@@ -57,6 +57,10 @@ class AlarmWebRTCCard extends HTMLElement {
     this._disconnectGrace = null;
     this._streamGeneration = 0;
     this._mediaTimer = null;
+    this._removeMediaMonitor = null;
+    this._lastMediaProgress = null;
+    this._cancelSocketOpen = null;
+    this._cancelIceGather = null;
   }
 
   _log(...args) {
@@ -347,8 +351,15 @@ class AlarmWebRTCCard extends HTMLElement {
   _teardownStream(resetConfig = true) {
     // Invalidate old callbacks before closing: a late close must not kill a replacement stream.
     this._streamGeneration += 1;
+    this._removeMediaMonitor?.();
+    this._removeMediaMonitor = null;
     clearTimeout(this._mediaTimer);
     this._mediaTimer = null;
+    this._lastMediaProgress = null;
+    this._cancelSocketOpen?.();
+    this._cancelSocketOpen = null;
+    this._cancelIceGather?.();
+    this._cancelIceGather = null;
     clearTimeout(this._stableTimer);
     this._stableTimer = null;
     if (this._janusKeepalive) {
@@ -376,6 +387,14 @@ class AlarmWebRTCCard extends HTMLElement {
       this.ws = null;
     }
 
+    const video = this.querySelector?.("video");
+    try { video?.pause?.(); } catch { /* Detached media may already be unavailable. */ }
+    try {
+      for (const track of video?.srcObject?.getTracks?.() || []) {
+        try { track.stop(); } catch { /* Continue releasing the other tracks. */ }
+      }
+    } catch { /* Some media shims do not expose tracks. */ }
+    if (video) video.srcObject = null;
     this._connected = false;
     this._connecting = false;
     this.remoteId = null;
@@ -397,6 +416,7 @@ class AlarmWebRTCCard extends HTMLElement {
         if (generation !== this._streamGeneration) return;
         this._stableTimer = null;
         if (generation === this._streamGeneration && this._connected && this.isConnected &&
+            this._lastMediaProgress !== null && performance.now() - this._lastMediaProgress < 10000 &&
             (this.pc?.connectionState === "connected" ||
              ["connected", "completed"].includes(this.pc?.iceConnectionState))) {
           this._retryCount = 0;
@@ -416,7 +436,9 @@ class AlarmWebRTCCard extends HTMLElement {
     // ICE/signaling can remain connected after video freezes. Check decoded
     // frame progress, falling back to the media clock on older browsers.
     // These browser recovery budgets are not vendor credential lifetimes.
+    this._removeMediaMonitor?.();
     clearTimeout(this._mediaTimer);
+    this._lastMediaProgress = null;
     const video = this.querySelector("video");
     const progress = () => {
       try {
@@ -427,14 +449,27 @@ class AlarmWebRTCCard extends HTMLElement {
       return Number.isFinite(video?.currentTime) ? video.currentTime : null;
     };
     let previous = progress();
-    let lastProgress = Date.now();
+    let lastProgress = performance.now();
     let suspended = false;
+    const visibilityChanged = () => {
+      if (generation !== this._streamGeneration) return;
+      lastProgress = performance.now();
+      previous = progress();
+      suspended = true;
+    };
+    document.addEventListener("visibilitychange", visibilityChanged);
+    this._removeMediaMonitor = () => {
+      clearTimeout(this._mediaTimer);
+      this._mediaTimer = null;
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
     const check = () => {
       if (generation !== this._streamGeneration) return;
       this._mediaTimer = null;
-      const now = Date.now();
+      const now = performance.now();
       const current = progress();
       const suspend = !this.isConnected || document.hidden || (this._connected && video?.paused && !video.ended);
+      if (!suspend && !suspended && current !== null && current !== previous) this._lastMediaProgress = now;
       if (suspend || suspended || (current !== null && current !== previous)) lastProgress = now;
       suspended = suspend;
       previous = current;
@@ -620,17 +655,22 @@ class AlarmWebRTCCard extends HTMLElement {
         await new Promise((resolve) => {
           if (pc.iceGatheringState === "complete") {
             resolve();
-          } else {
-            const onStateChange = () => {
-              if (pc.iceGatheringState === "complete") {
-                pc.removeEventListener("icegatheringstatechange", onStateChange);
-                resolve();
-              }
-            };
-            pc.addEventListener("icegatheringstatechange", onStateChange);
-            // Safety timeout: don't wait more than 5s
-            setTimeout(resolve, 5000);
+            return;
           }
+          let timer;
+          const finish = () => {
+            clearTimeout(timer);
+            pc.removeEventListener("icegatheringstatechange", onStateChange);
+            if (this._cancelIceGather === finish) this._cancelIceGather = null;
+            resolve();
+          };
+          const onStateChange = () => {
+            if (pc.iceGatheringState === "complete") finish();
+          };
+          this._cancelIceGather?.();
+          this._cancelIceGather = finish;
+          pc.addEventListener("icegatheringstatechange", onStateChange);
+          timer = setTimeout(finish, 5000);
         });
 
         if (generation !== this._streamGeneration || pc !== this.pc) return;
@@ -687,6 +727,7 @@ class AlarmWebRTCCard extends HTMLElement {
     return new Promise((resolve, reject) => {
       let settled = false;
       let ws;
+      let timer;
 
       try {
         ws = new WebSocket(url, ["janus-protocol"]);
@@ -696,6 +737,8 @@ class AlarmWebRTCCard extends HTMLElement {
       }
 
       const cleanup = () => {
+        clearTimeout(timer);
+        if (this._cancelSocketOpen === cancel) this._cancelSocketOpen = null;
         ws.onopen = null;
         ws.onerror = null;
         ws.onclose = null;
@@ -711,6 +754,9 @@ class AlarmWebRTCCard extends HTMLElement {
         reject(err);
       };
 
+      const cancel = () => fail(new Error("WebSocket opening cancelled"));
+      this._cancelSocketOpen?.();
+      this._cancelSocketOpen = cancel;
       ws.onopen = () => {
         if (settled) return;
         settled = true;
@@ -723,11 +769,11 @@ class AlarmWebRTCCard extends HTMLElement {
       };
 
       ws.onclose = () => {
-        fail(new Error(`WebSocket closed before open for ${url}`));
+        fail(new Error("WebSocket closed before open"));
       };
 
-      setTimeout(() => {
-        fail(new Error(`WebSocket open timeout for ${url}`));
+      timer = setTimeout(() => {
+        fail(new Error("WebSocket open timeout"));
       }, 5000);
     });
   }
