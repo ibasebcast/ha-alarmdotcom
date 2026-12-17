@@ -80,7 +80,7 @@ async def assert_reader_recovers(first_result, monkeypatch):
     states = [call.args[0] for call in client._set_state.call_args_list]
     assert WebSocketState.DISCONNECTED in states
     assert WebSocketState.WAITING in states
-    assert states[-1] == WebSocketState.RECONNECTED
+    assert states[-2:] == [WebSocketState.RECONNECTED, WebSocketState.DISCONNECTED]
 
 
 @pytest.mark.parametrize("failure", [ServiceUnavailable("synthetic"), UnexpectedResponse("synthetic"), asyncio.CancelledError()])
