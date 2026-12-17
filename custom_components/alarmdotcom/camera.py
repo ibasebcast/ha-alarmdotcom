@@ -266,7 +266,11 @@ class AlarmDotComCamera(Camera):
                 self._retry_stream_after = now + min(7200, interval * 2 ** (self._empty_streams - 1))
                 if (self._last_empty_stream_warning is None
                         or now - self._last_empty_stream_warning >= 1800):
-                    _LOGGER.warning("Empty stream info returned for camera %s", self._id)
+                    _LOGGER.warning(
+                        "Empty stream info returned for camera. Background retry eligible in %.0f seconds. "
+                        "Opening the Alarm.com WebRTC card requests fresh stream information.",
+                        self._retry_stream_after - now,
+                    )
                     self._last_empty_stream_warning = now
                 self._mjpeg_available = False
                 self._webrtc_config = None

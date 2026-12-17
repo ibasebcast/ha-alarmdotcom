@@ -281,6 +281,7 @@ class AlarmBridge:
             self, username, password, mfa_token
         )
         self.last_refresh_errors = 0
+        self.has_completed_refresh = False
         self.reconcile_failures = 0
         self._ws_controller = WebSocketClient(self)
 
@@ -706,6 +707,7 @@ class AlarmBridge:
 
         results = await asyncio.gather(*refresh_tasks, return_exceptions=True)
         self.last_refresh_errors = sum(isinstance(result, Exception) for result in results)
+        self.has_completed_refresh = True
 
         # One controller failing must not stop the others, but an authentication failure has to reach the
         # caller: it is how the hub learns that the session cannot be repaired and reauthentication is needed.
