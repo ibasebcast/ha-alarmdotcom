@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import CoreState
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -28,17 +28,18 @@ def _bridge(system_id):
     return api
 
 
-async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(hass):
-    """Exercise actual hub initialization, HA setup failure and device persistence."""
+@pytest.mark.parametrize("duplicate_count", [1, 2])
+async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(hass, duplicate_count):
+    """Real setup retires empty legacy entries while preserving the loaded owner."""
     hass.set_state(CoreState.not_running)
     registry = dr.async_get(hass)
-    first, second = [MockConfigEntry(domain=DOMAIN, data={"username": "synthetic", "password": "synthetic"}) for _ in range(2)]
-    for entry in (first, second):
+    entries = [MockConfigEntry(domain=DOMAIN, data={"username": "synthetic", "password": "synthetic"}) for _ in range(duplicate_count + 1)]
+    first, *duplicates = entries
+    for entry in entries:
         entry.add_to_hass(hass)
-    # An artifact left by the old ordering must be removed, not only avoided.
-    stale = registry.async_get_or_create(config_entry_id=second.entry_id,
-        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
-    bridges = [_bridge("synthetic-system"), _bridge("synthetic-system")]
+    stale = [registry.async_get_or_create(config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System") for entry in duplicates]
+    bridges = [_bridge("synthetic-system") for _ in entries]
     camera = MagicMock(owns_session=False, ajax_key="synthetic")
     camera.close = AsyncMock()
     with (
@@ -49,20 +50,22 @@ async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(
     ):
         assert await hass.config_entries.async_setup(first.entry_id)
         await hass.async_block_till_done()
-        if second.state == ConfigEntryState.NOT_LOADED:
-            assert not await hass.config_entries.async_setup(second.entry_id)
+        for entry in duplicates:
+            if entry.state == ConfigEntryState.NOT_LOADED:
+                assert not await hass.config_entries.async_setup(entry.entry_id)
+            assert entry.state == ConfigEntryState.SETUP_ERROR
         assert first.state == ConfigEntryState.LOADED
-        assert second.state == ConfigEntryState.SETUP_ERROR
-        # Cleanup is deferred until reference-bearing integrations are loaded.
-        assert registry.async_get(stale.id) is not None
+        assert all(registry.async_get(device.id) is not None for device in stale)
         assert await async_setup_component(hass, "automation", {})
         assert await async_setup_component(hass, "script", {})
         await hass.async_start()
         await hass.async_block_till_done()
         assert len(dr.async_entries_for_config_entry(registry, first.entry_id)) == 1
-        assert dr.async_entries_for_config_entry(registry, second.entry_id) == []
-        assert registry.async_get(stale.id) is None
-        bridges[1].close.assert_awaited_once()
+        for entry, device, bridge in zip(duplicates, stale, bridges[1:], strict=True):
+            assert hass.config_entries.async_get_entry(entry.entry_id) is None
+            assert registry.async_get(device.id) is None
+            bridge.close.assert_awaited_once()
+        assert hass.config_entries.async_get_entry(first.entry_id) is first
         bridges[0].close.assert_not_awaited()
         await hass.config_entries.async_unload(first.entry_id)
         assert not hass.data[DOMAIN + "_system_owners"]
@@ -227,3 +230,94 @@ async def test_cleanup_preserves_real_script_device_reference(hass):
     assert component.scripts_with_device(hass, duplicate.id)
     component._remove_unused_duplicate_hub(hass, second, "synthetic-system")
     assert registry.async_get(duplicate.id) is not None
+
+
+@pytest.mark.parametrize("preserve", [None, "options", "credentials", "entity", "disabled_entity", "device", "owner_failed", "startup", "busy"])
+async def test_empty_duplicate_entry_recovery_preserves_required_configuration(hass, preserve):
+    """Only empty interchangeable duplicates can retire; IDs and owner survive."""
+    hass.set_state(CoreState.not_running if preserve == "startup" else CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR if preserve == "owner_failed" else ConfigEntryState.LOADED, data={"username": "synthetic", "password": "synthetic"})
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR,
+        data={"username": "synthetic", "password": "different" if preserve == "credentials" else "synthetic"},
+        options={"synthetic": True} if preserve == "options" else {})
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    original = registry.async_get_or_create(config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    registry.async_update_device(original.id, name_by_user="Keep my hub")
+    component._claim_system(hass, owner, "synthetic-system")
+    if preserve in ("entity", "disabled_entity"):
+        er.async_get(hass).async_get_or_create("sensor", DOMAIN, "synthetic-orphan", config_entry=duplicate,
+            disabled_by=er.RegistryEntryDisabler.USER if preserve == "disabled_entity" else None)
+    if preserve == "device":
+        registry.async_get_or_create(config_entry_id=duplicate.entry_id, identifiers={(DOMAIN, "other-device")})
+    if preserve == "busy":
+        await duplicate.setup_lock.acquire()
+    try:
+        with patch("homeassistant.config_entries.ConfigEntries.async_unload", new=AsyncMock(return_value=True)):
+            await component._recover_empty_duplicate_entry(hass, duplicate, "synthetic-system")
+    finally:
+        if preserve == "busy":
+            duplicate.setup_lock.release()
+    assert (hass.config_entries.async_get_entry(duplicate.entry_id) is duplicate) == (preserve is not None)
+    assert hass.config_entries.async_get_entry(owner.entry_id) is owner
+    assert registry.async_get(original.id).name_by_user == "Keep my hub"
+
+
+async def test_legacy_populated_entry_wins_even_when_empty_duplicate_starts_first(hass):
+    """Restore original registry ownership rather than choosing the first login."""
+    hass.set_state(CoreState.not_running)
+    old, new = [MockConfigEntry(domain=DOMAIN, data={"username": "synthetic", "password": "synthetic"}) for _ in range(2)]
+    for entry in (new, old):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    original_hub = registry.async_get_or_create(config_entry_id=old.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    device = registry.async_get_or_create(config_entry_id=old.entry_id,
+        identifiers={(DOMAIN, "synthetic-contact")}, via_device_id=original_hub.id)
+    entity = er.async_get(hass).async_get_or_create("binary_sensor", DOMAIN, "synthetic-contact",
+        config_entry=old, device_id=device.id, suggested_object_id="keep_contact")
+    registry.async_update_device(original_hub.id, name_by_user="Original hub")
+    camera = MagicMock(owns_session=False, ajax_key="synthetic")
+    camera.close = AsyncMock()
+    with (
+        patch("custom_components.alarmdotcom.hub._HAAlarmBridge", side_effect=lambda **kwargs: _bridge("synthetic-system")),
+        patch.object(component.AlarmCameraSession, "from_alarm_bridge", return_value=camera),
+        patch("homeassistant.config_entries.ConfigEntries.async_forward_entry_setups", return_value=True),
+        patch("homeassistant.config_entries.ConfigEntries.async_unload_platforms", return_value=True),
+    ):
+        assert not await hass.config_entries.async_setup(new.entry_id)
+        await hass.async_block_till_done()
+        assert old.state == ConfigEntryState.LOADED
+        assert hass.data[DOMAIN + "_system_owners"]["synthetic-system"] == old.entry_id
+        assert registry.async_get(original_hub.id).name_by_user == "Original hub"
+        assert registry.async_get(device.id).via_device_id == original_hub.id
+        restored = er.async_get(hass).async_get(entity.entity_id)
+        assert restored.id == entity.id
+        assert restored.config_entry_id == old.entry_id
+        assert restored.device_id == device.id
+        await hass.config_entries.async_unload(old.entry_id)
+
+
+@pytest.mark.parametrize("reason", ["ambiguous", "different_system", "disabled", "no_entities", "already_owned"])
+async def test_original_owner_selection_never_guesses(hass, reason):
+    """Ambiguous, foreign and deliberately disabled records cannot take ownership."""
+    incoming = MockConfigEntry(domain=DOMAIN)
+    incoming.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    for _ in range(2 if reason == "ambiguous" else 1):
+        old = MockConfigEntry(domain=DOMAIN, disabled_by=ConfigEntryDisabler.USER if reason == "disabled" else None)
+        old.add_to_hass(hass)
+        hub = registry.async_get_or_create(config_entry_id=old.entry_id,
+            identifiers={(DOMAIN, "other-system" if reason == "different_system" else "synthetic-system")},
+            entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+        if reason != "no_entities":
+            er.async_get(hass).async_get_or_create("sensor", DOMAIN, old.entry_id,
+                config_entry=old, device_id=hub.id)
+    if reason == "already_owned":
+        component._claim_system(hass, incoming, "synthetic-system")
+    with patch("homeassistant.config_entries.ConfigEntries.async_setup", new=AsyncMock()) as setup:
+        await component._restore_registered_system_owner(hass, incoming, "synthetic-system")
+    setup.assert_not_awaited()
