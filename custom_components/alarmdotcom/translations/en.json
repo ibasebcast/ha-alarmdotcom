@@ -143,7 +143,6 @@
     "issues": {
         "duplicate_entry": {
             "title": "Confirm cleanup of an unused duplicate Alarm.com entry",
-            "description": "The duplicate entry {duplicate} has no entities or dependent devices, and its unused hub (if present) qualifies for cleanup. The working entry {owner} will be retained. Review references to the duplicate entry in dashboards, templates and automations before confirming cleanup.",
             "fix_flow": {
                 "step": {
                     "confirm": {
