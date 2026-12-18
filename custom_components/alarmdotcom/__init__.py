@@ -179,6 +179,7 @@ def _remove_unused_duplicate_hub(hass: HomeAssistant, entry: ConfigEntry, system
     if (duplicate.entry_type != dr.DeviceEntryType.SERVICE
             or duplicate.model != "Security System"
             or duplicate.identifiers != {identifier}
+            or duplicate.config_entries != {entry.entry_id}
             or duplicate.connections
             or duplicate.name_by_user or duplicate.area_id or duplicate.labels or duplicate.disabled_by):
         return
@@ -266,12 +267,13 @@ async def _restore_registered_system_owner(hass: HomeAssistant, entry: ConfigEnt
     if len(candidates) != 1 or candidates[0].entry_id == entry.entry_id:
         return
     original = candidates[0]
-    # Do not let the arrival order of duplicate logins steal populated devices.
-    # The original entry uses its own credentials/options and normal HA setup.
-    async with original.setup_lock:
-        pass
-    if original.state == ConfigEntryState.NOT_LOADED:
-        await hass.config_entries.async_setup(original.entry_id)
+    # Never hold one setup lock while waiting for another entry: conflicting
+    # legacy registry histories could otherwise deadlock startup. HA schedules
+    # every enabled entry at startup; retry this duplicate after that settles.
+    if not hass.is_running and original.state in (
+        ConfigEntryState.NOT_LOADED, ConfigEntryState.SETUP_IN_PROGRESS
+    ):
+        raise ConfigEntryNotReady("Waiting for the existing Alarm.com system entry to finish setup")
 
 
 @callback

@@ -1,10 +1,12 @@
 """Reject duplicate systems before their service devices enter the registry."""
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import CoreState
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -289,6 +291,10 @@ async def test_legacy_populated_entry_wins_even_when_empty_duplicate_starts_firs
         patch("homeassistant.config_entries.ConfigEntries.async_unload_platforms", return_value=True),
     ):
         assert not await hass.config_entries.async_setup(new.entry_id)
+        assert new.state == ConfigEntryState.SETUP_RETRY
+        if old.state == ConfigEntryState.NOT_LOADED:
+            assert await hass.config_entries.async_setup(old.entry_id)
+        assert not await hass.config_entries.async_reload(new.entry_id)
         await hass.async_block_till_done()
         assert old.state == ConfigEntryState.LOADED
         assert hass.data[DOMAIN + "_system_owners"]["synthetic-system"] == old.entry_id
@@ -321,3 +327,44 @@ async def test_original_owner_selection_never_guesses(hass, reason):
     with patch("homeassistant.config_entries.ConfigEntries.async_setup", new=AsyncMock()) as setup:
         await component._restore_registered_system_owner(hass, incoming, "synthetic-system")
     setup.assert_not_awaited()
+
+
+async def test_shared_duplicate_hub_cannot_be_removed(hass):
+    """A service record attached to another entry is never an unused artifact."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR)
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    live = registry.async_get_or_create(config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    shared = SimpleNamespace(id="synthetic-shared-hub", identifiers=live.identifiers,
+        entry_type=live.entry_type, model=live.model, config_entries={duplicate.entry_id, "another-entry"},
+        connections=set(), name_by_user=None, area_id=None, labels=set(), disabled_by=None)
+    component._claim_system(hass, owner, "synthetic-system")
+    with patch.object(registry, "async_get_device_by_identifier", side_effect=lambda identifier, entry_id: live if entry_id == owner.entry_id else shared), patch.object(registry, "async_remove_device") as remove:
+        component._remove_unused_duplicate_hub(hass, duplicate, "synthetic-system")
+    remove.assert_not_called()
+
+
+async def test_original_owner_retry_never_waits_for_another_setup_lock(hass):
+    """Concurrent setup cannot form cross-entry lock cycles."""
+    hass.set_state(CoreState.not_running)
+    original = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_IN_PROGRESS)
+    incoming = MockConfigEntry(domain=DOMAIN)
+    for entry in (original, incoming):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    hub = registry.async_get_or_create(config_entry_id=original.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    er.async_get(hass).async_get_or_create("sensor", DOMAIN, "synthetic-original", config_entry=original, device_id=hub.id)
+    await original.setup_lock.acquire()
+    try:
+        with pytest.raises(ConfigEntryNotReady, match="Waiting for the existing"):
+            async with asyncio.timeout(1):
+                await component._restore_registered_system_owner(hass, incoming, "synthetic-system")
+    finally:
+        original.setup_lock.release()
+    assert not hass.data.get(DOMAIN + "_system_owners")
