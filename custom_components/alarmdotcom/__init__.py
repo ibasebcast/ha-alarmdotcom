@@ -237,8 +237,8 @@ async def _recover_empty_duplicate_entry(hass: HomeAssistant, entry: ConfigEntry
             translation_placeholders={"duplicate": entry.title, "owner": owner.title},
             data={"entry_id": entry.entry_id, "owner_id": owner_id, "system_id": system_id})
         return False
-    if devices:
-        _remove_unused_duplicate_hub(hass, entry, system_id)
+    # HA removes the validated unused hub as part of successful entry cleanup.
+    # Do not delete it first: an entry-removal failure must leave it intact.
     await hass.config_entries.async_remove(entry.entry_id)
     ir.async_delete_issue(hass, DOMAIN, issue_id)
     LOGGER.info("Recovered an empty duplicate Alarm.com configuration; the loaded system was retained.")
