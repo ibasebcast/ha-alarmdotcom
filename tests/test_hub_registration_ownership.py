@@ -10,6 +10,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import label_registry as lr
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
@@ -17,6 +18,7 @@ from pytest_homeassistant.common import MockConfigEntry
 import custom_components.alarmdotcom as component
 from custom_components.alarmdotcom.const import DOMAIN
 from custom_components.alarmdotcom.hub import AlarmHub
+from custom_components.alarmdotcom.repairs import async_create_fix_flow
 
 
 def _bridge(system_id):
@@ -64,6 +66,10 @@ async def test_duplicate_real_hub_initialization_does_not_leave_registry_device(
         await hass.async_block_till_done()
         assert len(dr.async_entries_for_config_entry(registry, first.entry_id)) == 1
         for entry, device, bridge in zip(duplicates, stale, bridges[1:], strict=True):
+            assert hass.config_entries.async_get_entry(entry.entry_id) is entry
+            assert registry.async_get(device.id) is not None
+            assert ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{entry.entry_id}") is not None
+            assert await component._recover_empty_duplicate_entry(hass, entry, "synthetic-system", confirmed_owner_id=first.entry_id)
             assert hass.config_entries.async_get_entry(entry.entry_id) is None
             assert registry.async_get(device.id) is None
             bridge.close.assert_awaited_once()
@@ -259,7 +265,7 @@ async def test_empty_duplicate_entry_recovery_preserves_required_configuration(h
         await duplicate.setup_lock.acquire()
     try:
         with patch("homeassistant.config_entries.ConfigEntries.async_unload", new=AsyncMock(return_value=True)):
-            await component._recover_empty_duplicate_entry(hass, duplicate, "synthetic-system")
+            await component._recover_empty_duplicate_entry(hass, duplicate, "synthetic-system", confirmed_owner_id=owner.entry_id)
     finally:
         if preserve == "busy":
             duplicate.setup_lock.release()
@@ -368,3 +374,50 @@ async def test_original_owner_retry_never_waits_for_another_setup_lock(hass):
     finally:
         original.setup_lock.release()
     assert not hass.data.get(DOMAIN + "_system_owners")
+
+
+@pytest.mark.parametrize("change", [None, "entity", "owner", "settings"])
+async def test_duplicate_repair_requires_confirmation_and_rechecks_changes(hass, change):
+    """Showing/dismissing a Repair never deletes; stale confirmation is refused."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    owner = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    duplicate = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.SETUP_ERROR)
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    live = registry.async_get_or_create(config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    stale = registry.async_get_or_create(config_entry_id=duplicate.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")}, entry_type=dr.DeviceEntryType.SERVICE, model="Security System")
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._recover_empty_duplicate_entry(hass, duplicate, "synthetic-system")
+    issue_id = f"duplicate_entry_{duplicate.entry_id}"
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    flow = await async_create_fix_flow(hass, issue_id, issue.data)
+    flow.hass = hass
+    result = await flow.async_step_init()
+    assert result["type"] == "form"
+    assert hass.config_entries.async_get_entry(duplicate.entry_id) is duplicate
+    assert registry.async_get(stale.id) is not None
+    if change == "entity":
+        er.async_get(hass).async_get_or_create("sensor", DOMAIN, "keep-late-entity", config_entry=duplicate, device_id=stale.id)
+    elif change == "owner":
+        hass.data[DOMAIN + "_system_owners"]["synthetic-system"] = duplicate.entry_id
+    elif change == "settings":
+        hass.config_entries.async_update_entry(duplicate, options={"keep": True})
+    with patch("homeassistant.config_entries.ConfigEntries.async_unload", new=AsyncMock(return_value=True)):
+        result = await flow.async_step_confirm({})
+    if change:
+        assert result["type"] == "abort"
+        assert result["reason"] == "cleanup_not_safe"
+        assert hass.config_entries.async_get_entry(duplicate.entry_id) is duplicate
+        assert registry.async_get(stale.id) is not None
+    else:
+        assert result["type"] == "create_entry"
+        assert hass.config_entries.async_get_entry(duplicate.entry_id) is None
+        assert registry.async_get(stale.id) is None
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    assert registry.async_get(live.id) is not None
+    assert hass.config_entries.async_get_entry(owner.entry_id) is owner
