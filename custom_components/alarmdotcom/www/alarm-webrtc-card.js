@@ -605,7 +605,9 @@ class AlarmWebRTCCard extends HTMLElement {
       const media = { media_progress: suspend ? "suspended" : current === null ? "unavailable" : advancing ? "advancing" : "stalled",
         stalled_ms: Math.max(0, Math.floor(now - lastProgress)) };
       void this._sampleDiagnostics(this.pc, generation, media);
-      if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null)) {
+      const transportLost = this.ws === null || this.pc?.iceConnectionState === "disconnected" ||
+        this.pc?.connectionState === "disconnected";
+      if (!suspend && now - lastProgress >= 30000 && (!this._connected || current !== null || transportLost)) {
         this._diagnostic("media_stall", { ...media, ice_state: this.pc?.iceConnectionState, connection_state: this.pc?.connectionState });
         this._scheduleRetry(this._connected ? "Video stalled" : "Stream startup timeout");
         return;
@@ -696,7 +698,10 @@ class AlarmWebRTCCard extends HTMLElement {
       if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
     };
     pc.onconnectionstatechange = () => {
-      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      if (generation !== this._streamGeneration || pc !== this.pc) return;
+      this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      // DTLS/aggregate peer failure need not produce a separate ICE failure.
+      if (["failed", "closed"].includes(pc.connectionState)) this._scheduleRetry("Peer connection ended");
     };
 
     const video = this.querySelector("video");
@@ -950,7 +955,10 @@ class AlarmWebRTCCard extends HTMLElement {
       if (generation === this._streamGeneration) this._diagnostic("ice_candidate_error", { error_code: event.errorCode });
     };
     pc.onconnectionstatechange = () => {
-      if (generation === this._streamGeneration) this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      if (generation !== this._streamGeneration || pc !== this.pc) return;
+      this._diagnostic("ice_state", { connection_state: pc.connectionState, ice_state: pc.iceConnectionState });
+      // DTLS/aggregate peer failure need not produce a separate ICE failure.
+      if (["failed", "closed"].includes(pc.connectionState)) this._scheduleRetry("Peer connection ended");
     };
 
     const video = this.querySelector("video");

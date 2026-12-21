@@ -955,3 +955,51 @@ for (const transport of ["legacy", "janus"]) {
     assert.ok(card.pc);
   });
 }
+
+
+for (const transport of ["legacy", "janus"]) {
+  for (const state of ["failed", "closed"]) {
+    test(`${transport} aggregate peer ${state} recovers even if ICE still says connected`, async () => {
+      const { card, counters } = await playingTransport(transport);
+      const pc = card.pc;
+      const staleState = pc.onconnectionstatechange;
+      card.ws.onclose();
+      pc.connectionState = state;
+      pc.onconnectionstatechange();
+      staleState();
+      assert.equal(card.pc, null);
+      assert.equal(counters.closed, 1);
+      assert.equal(counters.stopped, 1);
+      assert.equal(card._retryCount, 1);
+    });
+  }
+
+  test(`${transport} final removal releases the retained peer, media and monitoring`, async () => {
+    const { card, counters, timers } = await playingTransport(transport);
+    card.ws.onclose();
+    card.isConnected = false;
+    card.disconnectedCallback();
+    timers.get(card._disconnectGrace)();
+    assert.equal(card.pc, null);
+    assert.equal(card.ws, null);
+    assert.equal(counters.closed, 1);
+    assert.equal(counters.stopped, 1);
+    assert.equal(card._mediaTimer, null);
+    assert.equal(card._removeMediaMonitor, null);
+    assert.equal(card._stableTimer, null);
+  });
+}
+
+
+for (const transport of ["legacy", "janus"]) {
+  test(`${transport} missing frame counters cannot suppress recovery after signaling loss`, async () => {
+    const { card, counters, video, tick } = await playingTransport(transport);
+    card.ws.onclose();
+    video.getVideoPlaybackQuality = () => { throw new Error("unsupported"); };
+    for (let i = 0; i < 6; i++) tick(false);
+    assert.equal(card.pc, null);
+    assert.equal(counters.closed, 1);
+    assert.equal(counters.stopped, 1);
+    assert.equal(card._retryCount, 1);
+  });
+}
