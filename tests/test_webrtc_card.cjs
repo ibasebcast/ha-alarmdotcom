@@ -1045,3 +1045,30 @@ test("legacy repeated close callbacks cannot destroy retained media", async () =
   assert.equal(counters.closed, 0);
   assert.equal(card._retryCount, 0);
 });
+
+
+for (const transport of ["legacy", "janus"]) {
+  for (const suspendedBy of ["hidden", "paused", "detached"]) {
+    test(`${transport} aggregate failure respects ${suspendedBy} playback and recovers after resume`, async () => {
+      const { card, counters, clock, document, video, tick, listeners } = await playingTransport(transport);
+      const pc = card.pc;
+      clock.now += 11000;
+      if (suspendedBy === "hidden") document.hidden = true;
+      if (suspendedBy === "paused") video.paused = true;
+      if (suspendedBy === "detached") card.isConnected = false;
+      pc.connectionState = "failed";
+      pc.onconnectionstatechange();
+      assert.equal(card.pc, pc, "suspended playback must not trigger a background restart");
+      assert.equal(card._retryCount, 0);
+      tick(false);
+      document.hidden = false;video.paused = false;card.isConnected = true;
+      if (suspendedBy === "hidden") listeners.get("visibilitychange")();
+      tick(false); // Resume establishes a fresh watchdog observation window.
+      for (let i = 0; i < 6; i++) tick(false);
+      assert.equal(card.pc, null);
+      assert.equal(counters.closed, 1);
+      assert.equal(counters.stopped, 1);
+      assert.equal(card._retryCount, 1);
+    });
+  }
+}

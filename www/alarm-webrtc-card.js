@@ -706,7 +706,11 @@ class AlarmWebRTCCard extends HTMLElement {
       const recentlyAdvancing = this._lastMediaProgress !== null &&
         performance.now() - this._lastMediaProgress <= 10000 &&
         ["connected", "completed"].includes(pc.iceConnectionState);
-      if (pc.connectionState === "closed" || (pc.connectionState === "failed" && !recentlyAdvancing)) {
+      const media = this.querySelector?.("video");
+      const suspended = !this.isConnected || document.hidden ||
+        (this._connected && media?.paused && !media.ended);
+      if (pc.connectionState === "closed" ||
+          (pc.connectionState === "failed" && !recentlyAdvancing && !suspended)) {
         this._scheduleRetry("Peer connection ended");
       }
     };
@@ -969,7 +973,11 @@ class AlarmWebRTCCard extends HTMLElement {
       const recentlyAdvancing = this._lastMediaProgress !== null &&
         performance.now() - this._lastMediaProgress <= 10000 &&
         ["connected", "completed"].includes(pc.iceConnectionState);
-      if (pc.connectionState === "closed" || (pc.connectionState === "failed" && !recentlyAdvancing)) {
+      const media = this.querySelector?.("video");
+      const suspended = !this.isConnected || document.hidden ||
+        (this._connected && media?.paused && !media.ended);
+      if (pc.connectionState === "closed" ||
+          (pc.connectionState === "failed" && !recentlyAdvancing && !suspended)) {
         this._scheduleRetry("Peer connection ended");
       }
     };
