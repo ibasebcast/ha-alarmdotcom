@@ -135,6 +135,7 @@ class WebSocketClient:
 
         self._token: str | None = None
         self._ws_endpoint: str | None = None
+        self._token_request_serial = 0
 
         self._state = WebSocketState.DISCONNECTED
         self.last_handshake: datetime | None = None
@@ -611,6 +612,9 @@ class WebSocketClient:
 
         log.info("Getting WebSocket token.")
         generation = self._run_generation
+        self._token_request_serial += 1
+        request_serial = self._token_request_serial
+        login_generation = getattr(self._bridge, "_login_generation", None)
 
         self._token = None
         self._ws_endpoint = None
@@ -626,6 +630,16 @@ class WebSocketClient:
             raise
 
         self._check_run(generation)
+        # Reader token fetches and context-refresh token fetches may overlap.
+        # A late older response must not replace the newer complete pair.
+        if request_serial != self._token_request_serial:
+            raise UnexpectedResponse("WebSocket token request was superseded.")
+        login_lock = getattr(self._bridge, "_login_lock", None)
+        if (login_generation != getattr(self._bridge, "_login_generation", None)
+                or (login_lock is not None and login_lock.locked() is True)):
+            # Successful HTTP responses can still belong to the old account
+            # session when another request repairs login concurrently.
+            raise SessionExpired("Account session changed during WebSocket token retrieval.")
         metadata = getattr(response, "metadata", None)
         endpoint = metadata.get("endpoint") if isinstance(metadata, dict) else None
         token = getattr(response, "value", None)
