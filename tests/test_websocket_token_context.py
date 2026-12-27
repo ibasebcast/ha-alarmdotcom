@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from _pyalarmdotcomajax import AlarmBridge
-from _pyalarmdotcomajax.exceptions import SessionExpired, UnexpectedResponse
+from _pyalarmdotcomajax.exceptions import AuthenticationFailed, OtpRequired, SessionExpired, UnexpectedResponse
 from _pyalarmdotcomajax.websocket.client import WebSocketClient
 
 
@@ -211,3 +211,79 @@ async def test_failed_newer_request_does_not_revive_an_older_token():
     assert client._token is None
     assert client._ws_endpoint is None
     client._bridge.ws_connect.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["completed_repair", "repair_in_progress", "newer_request"])
+async def test_upgrade_cannot_promote_a_token_whose_context_changed(change, monkeypatch):
+    """A context switch during the upgrade must close it before reading events."""
+    client = make_client()
+    bridge = client._bridge
+    bridge.get = AsyncMock(side_effect=[response("synthetic-before-upgrade"), response("synthetic-newer")])
+
+    async def upgrade(*_args):
+        if change == "completed_repair":
+            bridge._login_generation += 1
+        elif change == "repair_in_progress":
+            await bridge._login_lock.acquire()
+        else:
+            await client._authenticate()
+        return MagicMock(close_code=1000)
+
+    bridge.ws_connect.return_value.__aenter__.side_effect = upgrade
+    read = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(client, "_read_messages", read)
+    monkeypatch.setattr(client, "_retry_delay", MagicMock(side_effect=asyncio.CancelledError))
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await client._event_reader()
+        read.assert_not_called()
+        bridge.ws_connect.return_value.__aexit__.assert_awaited_once()
+        assert client._token == ("synthetic-newer" if change == "newer_request" else None)
+    finally:
+        if bridge._login_lock.locked():
+            bridge._login_lock.release()
+        await client.async_stop()
+
+
+@pytest.mark.parametrize("failure", ["otp", "authentication"])
+async def test_obsolete_failure_does_not_override_a_newer_success(failure):
+    """Late old-session errors must not retire a successfully refreshed context."""
+    client = make_client()
+    started, release = asyncio.Event(), asyncio.Event()
+    error = OtpRequired([]) if failure == "otp" else AuthenticationFailed("synthetic-old-error")
+    calls = 0
+
+    async def fetch(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            raise error
+        return response("synthetic-current")
+
+    client._bridge.get = AsyncMock(side_effect=fetch)
+    old = asyncio.create_task(client._authenticate())
+    await started.wait()
+    await client._authenticate()
+    release.set()
+    with pytest.raises(UnexpectedResponse):
+        await old
+    assert client._token == "synthetic-current"
+
+
+@pytest.mark.parametrize("repair_advanced_epoch", [False, True])
+async def test_current_otp_requirement_is_never_hidden_by_context_guards(repair_advanced_epoch):
+    """Only obsolete errors are fenced; current MFA still requires reauthentication."""
+    client = make_client()
+    error = OtpRequired([])
+    async def fetch(**kwargs):
+        if repair_advanced_epoch:
+            client._bridge._login_generation += 1
+        raise error
+
+    client._bridge.get = AsyncMock(side_effect=fetch)
+    with pytest.raises(OtpRequired) as raised:
+        await client._authenticate()
+    assert raised.value is error
+    assert client._token is None

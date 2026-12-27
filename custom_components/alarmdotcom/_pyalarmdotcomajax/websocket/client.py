@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn
 import aiohttp
 from _pyalarmdotcomajax.events import DeviceActivityMessage, EventBrokerMessage, EventBrokerTopic
 from _pyalarmdotcomajax.exceptions import (
+    AuthenticationException,
     AuthenticationFailed,
     NotInitialized,
     OtpRequired,
@@ -289,6 +290,8 @@ class WebSocketClient:
                 async with asyncio.timeout(WS_TOKEN_FETCH_TIMEOUT_S):
                     await self._authenticate()
                 self._check_run(generation)
+                token_serial = self._token_request_serial
+                login_generation = getattr(self._bridge, "_login_generation", None)
 
                 log.info("[EVENT READER] Connecting to Alarm.com WebSocket endpoint...")
 
@@ -302,7 +305,7 @@ class WebSocketClient:
                     websocket = await connection.enter_async_context(
                         self._bridge.ws_connect(socket_url)
                     )
-                    self._check_run(generation)
+                    self._check_token_context(generation, token_serial, login_generation)
                     stage = "event stream"
                     stage_started = time.monotonic()
                     self._set_state(
@@ -607,6 +610,23 @@ class WebSocketClient:
         except (ValueError, TypeError):
             raise UnexpectedResponse("Invalid WebSocket connection metadata.") from None
 
+    def _check_token_request(self, generation: int, request_serial: int) -> None:
+        """Ignore results from stopped runs or superseded requests."""
+        self._check_run(generation)
+        if request_serial != self._token_request_serial:
+            raise UnexpectedResponse("WebSocket token request was superseded.")
+
+    def _check_token_context(self, generation: int, request_serial: int, login_generation: object) -> None:
+        """Fence a successful token response or upgrade against account replacement."""
+        self._check_token_request(generation, request_serial)
+        login_lock = getattr(self._bridge, "_login_lock", None)
+        if (login_generation != getattr(self._bridge, "_login_generation", None)
+                or (login_lock is not None and login_lock.locked() is True)):
+            # Only this request owns these fields; never erase a newer pair.
+            self._token = None
+            self._ws_endpoint = None
+            raise SessionExpired("Account session changed during WebSocket token retrieval.")
+
     async def _authenticate(self) -> None:
         """Get authentication token for websocket endpoint."""
 
@@ -621,25 +641,20 @@ class WebSocketClient:
 
         try:
             response = await self._bridge.get(path="websockets/token", id=None, mini_response=True)
-        except AuthenticationFailed:
-            # _bridge.get autorepairs when logged out, so we should re-raise AuthenticationFailed.
-            log.debug("Primary session expired. Bailing on getting new token.")
-            raise
-        except (ServiceUnavailable, UnexpectedResponse):
-            log.debug("Failed to connect to Alarm.com when authenticating. Try again later.")
+        except (AuthenticationException, ServiceUnavailable, UnexpectedResponse, SessionExpired,
+                aiohttp.ClientError, TimeoutError) as err:
+            # Failure belongs to its initiating request/context too. An old MFA
+            # challenge must not override a newer authenticated token response.
+            self._check_token_request(generation, request_serial)
+            # This request may itself have attempted login repair. Its current
+            # MFA/error must propagate even though that advanced the login epoch.
+            if isinstance(err, AuthenticationFailed):
+                log.debug("Primary session expired. Bailing on getting new token.")
+            elif isinstance(err, (ServiceUnavailable, UnexpectedResponse)):
+                log.debug("Failed to connect to Alarm.com when authenticating. Try again later.")
             raise
 
-        self._check_run(generation)
-        # Reader token fetches and context-refresh token fetches may overlap.
-        # A late older response must not replace the newer complete pair.
-        if request_serial != self._token_request_serial:
-            raise UnexpectedResponse("WebSocket token request was superseded.")
-        login_lock = getattr(self._bridge, "_login_lock", None)
-        if (login_generation != getattr(self._bridge, "_login_generation", None)
-                or (login_lock is not None and login_lock.locked() is True)):
-            # Successful HTTP responses can still belong to the old account
-            # session when another request repairs login concurrently.
-            raise SessionExpired("Account session changed during WebSocket token retrieval.")
+        self._check_token_context(generation, request_serial, login_generation)
         metadata = getattr(response, "metadata", None)
         endpoint = metadata.get("endpoint") if isinstance(metadata, dict) else None
         token = getattr(response, "value", None)
