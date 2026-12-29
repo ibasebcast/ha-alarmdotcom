@@ -1070,9 +1070,9 @@ class AlarmWebRTCCard extends HTMLElement {
     // Always create the mountpoint for proxy streams — the Janus stream ID is dynamic per session.
     const needsCreate = !!(config.proxyUrl);
     let mountpointCreated = false;
-    // Both APKs keep a relayed live session for TURN_TIMEOUT_MS = 900000.
-    // Request that same 900-second lifetime. Neither app uses a 180-second cap.
-    const timeoutSeconds = 900;
+    // Prefer explicit camera limits. Request a longer session only without a valid hint.
+    const hint = config.proxyStreamTimeoutTime;
+    const timeoutSeconds = Number.isInteger(hint) && hint > 0 && hint <= 900 ? hint : 900;
     let proxyStarted = null;
     const reportEnd = (reason) => {
       if (proxyStarted === null || generation !== this._streamGeneration) return;
