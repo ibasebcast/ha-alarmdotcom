@@ -2,6 +2,7 @@
 
 - Preserve provider event token query fields and distinguish missing freeze-zone states from explicit rest/open status.
 - Request the APK 900-second Janus relay lifetime and reload the bundled camera card with a versioned resource URL.
+- Fall back to the APK GetLiveVideoStream path for opted-in ADC-VDB105 cameras when the website live source is empty or unsupported. WebRTC uses the bundled card; SRTP and RTSP republish H.264 to localhost RTSP for Home Assistant stream playback.
 
 # Development history and maintenance transition
 

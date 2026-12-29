@@ -168,6 +168,11 @@ class AlarmDotComCamera(Camera):
             self._remove_refresh()
             self._remove_refresh = None
         await self._async_stop_mjpeg_streams()
+        stop_mobile = getattr(self._session, "stop_mobile_stream", None)
+        if callable(stop_mobile):
+            result = stop_mobile(self._id)
+            if asyncio.iscoroutine(result):
+                await result
         self.hass.data.get(DOMAIN + '_camera_entities', {}).pop(self.entity_id, None)
 
     async def _async_refresh_tokens(self, _now: Any = None) -> None:
@@ -334,6 +339,11 @@ class AlarmDotComCamera(Camera):
         self._mjpeg_available = False
         self._webrtc_config = None
         await self._async_stop_mjpeg_streams()
+        stop_mobile = getattr(self._session, "stop_mobile_stream", None)
+        if callable(stop_mobile):
+            result = stop_mobile(self._id)
+            if asyncio.iscoroutine(result):
+                await result
         self.async_write_ha_state()
 
     async def _async_stop_mjpeg_streams(self) -> None:
