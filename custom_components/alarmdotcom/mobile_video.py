@@ -125,7 +125,7 @@ def parse_live_video_stream(xml_text: str) -> dict[str, Any]:
     """Parse a GetLiveVideoStream XML document using the APK field names."""
     soup = _soup(xml_text)
     lvsr = soup.find("lvsr")
-    if lvsr is None:
+    if lvsr is None or not hasattr(lvsr, "find_all"):
         raise ValueError("no lvsr element")
 
     token_raw = _attr(lvsr, "ts") or _attr(lvsr, "TokenStatus")
