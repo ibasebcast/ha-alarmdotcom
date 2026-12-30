@@ -30,6 +30,7 @@ if _VENDOR_PATH not in sys.path:
     sys.path.append(_VENDOR_PATH)
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -146,10 +147,25 @@ async def _async_register_camera_card(hass: HomeAssistant) -> None:
                 resources = getattr(lovelace, "resources", None)
                 if resources is not None and hasattr(resources, "async_load"):
                     await resources.async_load()
-                    url = "/alarmdotcom/alarm-webrtc-card.js"
+                    version = json.loads(
+                        (Path(__file__).parent / "manifest.json").read_text(encoding="utf-8")
+                    )["version"]
+                    base_url = "/alarmdotcom/alarm-webrtc-card.js"
+                    url = f"{base_url}?v={version}"
                     existing = resources.async_items()
-                    if not any(item.get("url", "").split("?")[0] == url for item in existing):
+                    matched = [
+                        item
+                        for item in existing
+                        if str(item.get("url", "")).split("?")[0] == base_url
+                    ]
+                    if not matched:
                         await resources.async_create_item({"url": url, "res_type": "module"})
+                    else:
+                        for item in matched:
+                            if item.get("url") != url and item.get("id") is not None:
+                                await resources.async_update_item(
+                                    item["id"], {"url": url, "res_type": "module"}
+                                )
             except Exception as err:
                 LOGGER.debug("Automatic camera card resource registration unavailable: %s", err)
 
