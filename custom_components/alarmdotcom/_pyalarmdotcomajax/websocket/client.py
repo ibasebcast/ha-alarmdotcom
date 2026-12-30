@@ -670,7 +670,7 @@ class WebSocketClient:
         base = str(endpoint.with_query(None))
         if endpoint.path in {"", "/"}:
             base = f"{base.rstrip('/')}/"
-        query = endpoint.query_string
+        query = endpoint.raw_query_string
         auth = f"f=1&auth={token}"
         return f"{base}?{query}&{auth}" if query else f"{base}?{auth}"
 

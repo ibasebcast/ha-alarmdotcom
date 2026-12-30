@@ -119,7 +119,7 @@ async def test_concurrent_entries_register_camera_card_once(
     assert results == [True, True]
     http.async_register_static_paths.assert_awaited_once()
     resources.async_create_item.assert_awaited_once_with(
-        {"url": "/alarmdotcom/alarm-webrtc-card.js?v=2026.12.29b1", "res_type": "module"}
+        {"url": f"/alarmdotcom/alarm-webrtc-card.js?v={pyadc.__version__}", "res_type": "module"}
     )
     assert mock_hub.initialize.await_count == 2
 
@@ -162,7 +162,7 @@ async def test_existing_camera_card_resource_is_versioned(
     resources.async_create_item.assert_not_called()
     resources.async_update_item.assert_awaited_once_with(
         "card-1",
-        {"url": "/alarmdotcom/alarm-webrtc-card.js?v=2026.12.29b1", "res_type": "module"},
+        {"url": f"/alarmdotcom/alarm-webrtc-card.js?v={pyadc.__version__}", "res_type": "module"},
     )
 
 

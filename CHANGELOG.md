@@ -1,5 +1,6 @@
-## Unreleased
+## 2026.12.30b0
 
+- Preserve provider event token query fields and distinguish missing freeze-zone states from explicit rest/open status.
 - Request the APK 900-second Janus relay lifetime and reload the bundled camera card with a versioned resource URL.
 
 # Development history and maintenance transition

@@ -30,7 +30,6 @@ if _VENDOR_PATH not in sys.path:
     sys.path.append(_VENDOR_PATH)
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -147,9 +146,7 @@ async def _async_register_camera_card(hass: HomeAssistant) -> None:
                 resources = getattr(lovelace, "resources", None)
                 if resources is not None and hasattr(resources, "async_load"):
                     await resources.async_load()
-                    version = json.loads(
-                        (Path(__file__).parent / "manifest.json").read_text(encoding="utf-8")
-                    )["version"]
+                    version = pyadc.__version__
                     base_url = "/alarmdotcom/alarm-webrtc-card.js"
                     url = f"{base_url}?v={version}"
                     existing = resources.async_items()
