@@ -336,6 +336,38 @@ async def test_original_owner_selection_never_guesses(hass, reason):
     setup.assert_not_awaited()
 
 
+
+
+async def test_duplicate_entry_without_hub_gets_repair_after_owner_loads(hass):
+    """Credential-matched duplicates rejected before hub creation still get Repairs."""
+    hass.set_state(CoreState.running)
+    hass.config.components.update({"automation", "script"})
+    owner = MockConfigEntry(
+        domain=DOMAIN,
+        state=ConfigEntryState.LOADED,
+        data={"username": "synthetic", "password": "synthetic"},
+    )
+    duplicate = MockConfigEntry(
+        domain=DOMAIN,
+        state=ConfigEntryState.SETUP_ERROR,
+        data={"username": "synthetic", "password": "synthetic"},
+    )
+    for entry in (owner, duplicate):
+        entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=owner.entry_id,
+        identifiers={(DOMAIN, "synthetic-system")},
+        entry_type=dr.DeviceEntryType.SERVICE,
+        model="Security System",
+    )
+    component._claim_system(hass, owner, "synthetic-system")
+    await component._scan_duplicate_entry_repairs(hass)
+    assert (
+        ir.async_get(hass).async_get_issue(DOMAIN, f"duplicate_entry_{duplicate.entry_id}") is not None
+    )
+
+
 async def test_shared_duplicate_hub_cannot_be_removed(hass):
     """A service record attached to another entry is never an unused artifact."""
     hass.set_state(CoreState.running)
