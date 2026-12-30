@@ -258,6 +258,43 @@ async def _recover_empty_duplicate_entry(hass: HomeAssistant, entry: ConfigEntry
 
     return True
 
+async def _scan_duplicate_entry_repairs(hass: HomeAssistant) -> None:
+    """Offer Repairs for SETUP_ERROR entries left after duplicate ownership rejection."""
+    if not hass.is_running or not {"automation", "script"} <= hass.config.components:
+        return
+    owners = hass.data.get(DOMAIN + "_system_owners", {})
+    if not owners:
+        return
+    registry = dr.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state != ConfigEntryState.SETUP_ERROR or entry.disabled_by is not None:
+            continue
+        system_id = None
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+            if device.entry_type != dr.DeviceEntryType.SERVICE or device.model != "Security System":
+                continue
+            ident = next((value for domain, value in device.identifiers if domain == DOMAIN), None)
+            if isinstance(ident, str) and ident:
+                system_id = ident
+                break
+        if system_id and owners.get(system_id):
+            await _recover_empty_duplicate_entry(hass, entry, system_id)
+
+
+@callback
+def _schedule_duplicate_entry_repair_scan(hass: HomeAssistant) -> None:
+    """Run duplicate-entry repair discovery after registry indexes settle."""
+
+    @callback
+    def scan(_event: Event | None = None) -> None:
+        hass.async_create_task(_scan_duplicate_entry_repairs(hass))
+
+    if hass.is_running:
+        hass.loop.call_soon(scan)
+    else:
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, scan)
+
+
 @callback
 def _schedule_duplicate_hub_cleanup(hass: HomeAssistant, entry: ConfigEntry, system_id: str) -> None:
     """Recheck the complete registry and reference indexes after startup settles."""
@@ -433,6 +470,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     _async_register_services(hass, config_entry, hub, auto_off_manager)
 
     LOGGER.info("%s: Finished initializing Alarmdotcom from config entry.", __name__)
+    _schedule_duplicate_entry_repair_scan(hass)
     return True
 
 

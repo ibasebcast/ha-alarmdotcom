@@ -211,6 +211,12 @@ def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool | None:
             return True
         if status == 2:
             return False
+        if (
+            status == 0
+            and not getattr(resource.attributes, "is_malfunctioning", False)
+            and getattr(resource.attributes, "is_monitoring_enabled", True) is False
+        ):
+            return False
     return None
 
 @callback
