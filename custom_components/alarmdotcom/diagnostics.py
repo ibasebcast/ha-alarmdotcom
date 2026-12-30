@@ -189,7 +189,7 @@ def _connection_health(hub: AlarmHub) -> dict[str, Any]:
     if isinstance(inventory, dict):
         health["temperature_inventory"] = inventory
     field_counts = getattr(hub.api.device_catalogs, "environmental_inventory", None)
-    coverage: dict = field_counts() if callable(field_counts) else {}
+    coverage = field_counts() if callable(field_counts) else {}
     if not isinstance(coverage, dict):
         coverage = {}
     for key in (
