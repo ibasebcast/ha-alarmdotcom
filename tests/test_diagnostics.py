@@ -145,6 +145,7 @@ async def test_config_entry_diagnostics_includes_connection_health(hass, mock_hu
 
     assert result["connection"]["available"] is True
     assert result["connection"]["active_system"]["id"] == "12345"
+    assert result["connection"]["environmental_inventory"]["water_sensors"] == {"count": 0}
 
 
 async def test_device_diagnostics_filters_to_matching_device(hass, mock_hub_with_camera_resource) -> None:
