@@ -130,7 +130,7 @@ class TestFreeze(TestCase):
         assert sensor.attributes.state is SensorState.UNKNOWN
         assert sensor.attributes.display_state_text == "OK"
         assert available_fn(hub, sensor.id)
-        assert is_on_fn(hub, sensor.id) is None
+        assert is_on_fn(hub, sensor.id) is False
         assert sensor_extra_attrib_fn(sensor)["display_state_text"] == "OK"
         assert not battery_classification_supported_fn(hub, sensor.id)
         assert battery_classification_native_value_fn(hub, sensor.id) is None
