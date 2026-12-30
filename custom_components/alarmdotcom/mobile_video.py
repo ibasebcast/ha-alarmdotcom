@@ -4,7 +4,7 @@ Mobile live-video source for cameras the website stream document cannot play.
 The Alarm.com and TELUS apps request doorbell live view with GetLiveVideoStream
 on the mobile servlet. This module follows that credential path when the website
 live-video document has no playable MJPEG, end-to-end WebRTC, or Janus
-configuration, and it plays the reply only when that reply contains WebRTC.
+configuration, and plays WebRTC in the bundled card or republishes SRTP/RTSP as local H.264 RTSP.
 """
 
 from __future__ import annotations
@@ -104,11 +104,14 @@ def parse_login_response(xml_text: str) -> dict[str, Any]:
     token = _attr(root, "st") or _attr(root, "SessionToken")
     login_result = _int_attr(root, "lr", _int_attr(root, "LoginResult", 2))
     version_status = _int_attr(root, "cvs", _int_attr(root, "ClientVersionStatus", 0))
-    # APK BaseLoginRequest accepts login result 2 and client version 0 or 1.
-    if login_result != 2 or version_status not in {0, 1}:
-        raise ValueError("mobile login was not accepted")
     if not token:
         raise ValueError("mobile login returned no SessionToken")
+    if _attr(root, "asu"):
+        raise ValueError("mobile login requires account setup")
+    if login_result != 2:
+        raise ValueError("mobile login failed")
+    if version_status not in {0, 1}:
+        raise ValueError("mobile login client version rejected")
     customer_raw = _attr(root, "dcid") or _attr(root, "CustomerId") or "-1"
     try:
         customer_id = int(customer_raw)
@@ -187,6 +190,26 @@ def parse_live_video_stream(xml_text: str) -> dict[str, Any]:
     }
 
 
+def first_playable_endpoint(parsed: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the first APK-ordered endpoint we can attempt to play."""
+    if not parsed.get("ok"):
+        return None
+    for endpoint in parsed.get("endpoints") or []:
+        if not isinstance(endpoint, dict):
+            continue
+        kind = endpoint.get("type")
+        if kind == "webrtc" and all(
+            endpoint.get(key)
+            for key in ("signaling_server_url", "signaling_server_token", "camera_auth_token")
+        ):
+            return endpoint
+        if kind == "srtp" and endpoint.get("vck"):
+            return endpoint
+        if kind in {"rtsp", "rtsps"} and endpoint.get("rtspurl"):
+            return endpoint
+    return None
+
+
 def first_webrtc_endpoint(parsed: dict[str, Any]) -> dict[str, Any] | None:
     """Return the first complete WebRTC endpoint from a live-video reply."""
     if not parsed.get("ok"):
@@ -243,6 +266,18 @@ def webrtc_config_from_mobile(endpoint: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _trusted_sso_url(url: str) -> bool:
+    """Only follow HTTPS redirects to known provider login hosts."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and parts.hostname in
+            {"www.alarm.com", "alarm.com", "mobile.alarm.com", "alarm-android-mobile.alarm.com", "auth.alarm.com", "auth-gateway.telus.com", "smarthome-security.telus.com"}
+            and port in (None, 443) and not parts.username and not parts.password)
+
+
 def _login_as_token(url: str) -> str | None:
     parts = urlsplit(url)
     params: dict[str, list[str]] = {}
@@ -250,11 +285,30 @@ def _login_as_token(url: str) -> str | None:
         if chunk:
             for key, values in parse_qs(chunk).items():
                 params.setdefault(key.lower(), []).extend(values)
-    for name in ("loginaskey", "loginaslogintoken"):
+    for name in ("loginaskey", "loginaslogintoken", "token"):
         values = params.get(name) or []
         if values and values[0]:
             return values[0]
     return None
+
+
+def _longest_opaque_token(url: str) -> str | None:
+    parts = urlsplit(url)
+    if parts.scheme in {"http", "https"}:
+        return None
+    params: dict[str, list[str]] = {}
+    for chunk in (parts.query, parts.fragment):
+        if chunk:
+            for key, values in parse_qs(chunk).items():
+                params.setdefault(key.lower(), []).extend(values)
+    best = None
+    for key, values in params.items():
+        if key == "loginas":
+            continue
+        for value in values:
+            if value and (best is None or len(value) > len(best)):
+                best = value
+    return best if best and len(best) >= 16 else None
 
 
 class MobileVideoClient:
@@ -268,6 +322,7 @@ class MobileVideoClient:
         self.seamless_login_token: str | None = None
         self.customer_id: int | None = None
         self._lock = asyncio.Lock()
+        self._login_retry_after = 0.0
 
     @property
     def telus(self) -> bool:
@@ -329,6 +384,8 @@ class MobileVideoClient:
             getattr(self._camera, "api_url", None),
             "https://www.alarm.com/",
             "https://www.alarm.com/web/api/",
+            "https://smarthome-security.telus.com/",
+            "https://smarthome-security.telus.com/web/api/",
         ):
             if not url:
                 continue
@@ -347,6 +404,8 @@ class MobileVideoClient:
         async with self._lock:
             if self.session_token:
                 return
+            if asyncio.get_running_loop().time() < self._login_retry_after:
+                raise RuntimeError("mobile login is cooling down")
             if self.seamless_login_token:
                 try:
                     await self._seamless_login()
@@ -357,11 +416,9 @@ class MobileVideoClient:
             try:
                 token = await self._sso_login_as_token()
                 await self._login_as_login(token)
-            except Exception as err:
-                _LOGGER.debug("Mobile SSO login failed (%s)", type(err).__name__)
-            else:
-                return
-            await self._password_login()
+            except Exception:
+                self._login_retry_after = asyncio.get_running_loop().time() + 300
+                raise
 
     async def get_live_video_stream(self, camera_id: str, *, doorbell: bool) -> dict[str, Any]:
         """Request GetLiveVideoStream for one camera."""
@@ -386,10 +443,8 @@ class MobileVideoClient:
         parsed = parse_live_video_stream(body)
         if parsed.get("token_status") == 1:
             self.session_token = None
-            await self.ensure_login()
-            form["SessionToken"] = self.session_token or ""
-            body = await self._post(form)
-            parsed = parse_live_video_stream(body)
+            self._login_retry_after = asyncio.get_running_loop().time() + 300
+            raise RuntimeError("mobile stream token rejected")
         return parsed
 
     async def end_live_stream(self, camera_id: str, *, doorbell: bool) -> None:
@@ -435,44 +490,34 @@ class MobileVideoClient:
         )
         self._absorb(parse_login_response(await self._post(form)))
 
-    async def _password_login(self) -> None:
-        username = getattr(self._camera, "username", None)
-        password = getattr(self._camera, "password", None)
-        if not username or not password:
-            raise RuntimeError("mobile login requires stored credentials")
-        form = self._device_fields()
-        form.update(
-            {
-                "Action": "LoginNew",
-                "Username": username,
-                "Password": password,
-                "RememberMe": "true",
-            }
-        )
-        self._absorb(parse_login_response(await self._post(form)))
-
     async def _sso_login_as_token(self) -> str:
         session = self._camera.session
         self._promote_website_cookies()
         url = self.sso_url
         for _ in range(10):
+            if not _trusted_sso_url(url):
+                raise ValueError("untrusted mobile SSO destination")
             async with session.get(
                 url,
                 allow_redirects=False,
                 headers={"User-Agent": self.user_agent, "Accept": "*/*"},
             ) as resp:
                 location = resp.headers.get("Location", "")
-                for candidate in (str(resp.url), location):
+                for candidate in (str(resp.url), urljoin(url, location) if location else ""):
+                    if not _trusted_sso_url(candidate):
+                        continue
                     token = _login_as_token(candidate)
                     if token:
                         return token
                 if resp.status in (301, 302, 303, 307, 308) and location:
-                    nxt = location if location.startswith("http") else urljoin(url, location)
+                    nxt = urljoin(url, location)
                     if not nxt.startswith("http"):
-                        token = _login_as_token(nxt)
+                        token = _longest_opaque_token(nxt)
                         if token:
                             return token
                         break
+                    if not _trusted_sso_url(nxt):
+                        raise ValueError("untrusted mobile SSO redirect")
                     url = nxt
                     continue
                 break
@@ -484,12 +529,15 @@ class MobileVideoClient:
         async with session.post(
             self.submit_url,
             data=form,
+            allow_redirects=False,
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
                 "User-Agent": self.user_agent,
                 "Accept": "*/*",
             },
         ) as resp:
+            if 300 <= resp.status < 400:
+                raise ValueError("mobile credential POST redirected")
             resp.raise_for_status()
             return decode_mws_body(await resp.read())
 
