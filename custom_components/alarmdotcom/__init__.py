@@ -317,7 +317,7 @@ def _owner_entry_id_for_system(
             and owner.domain == DOMAIN
             and (duplicate is None or _duplicate_configuration_matches(duplicate, owner))
         ):
-            return claimed
+            return owner.entry_id
     registry = dr.async_get(hass)
     for candidate in hass.config_entries.async_entries(DOMAIN):
         if duplicate is not None and candidate.entry_id == duplicate.entry_id:

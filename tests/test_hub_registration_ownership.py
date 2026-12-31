@@ -398,7 +398,7 @@ async def test_duplicate_with_extra_entity_still_surfaces_repair(hass):
     for entry in (owner, duplicate):
         entry.add_to_hass(hass)
     registry = dr.async_get(hass)
-    live = registry.async_get_or_create(
+    registry.async_get_or_create(
         config_entry_id=owner.entry_id,
         identifiers={(DOMAIN, "synthetic-system")},
         entry_type=dr.DeviceEntryType.SERVICE,
