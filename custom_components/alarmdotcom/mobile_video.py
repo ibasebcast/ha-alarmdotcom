@@ -126,6 +126,75 @@ def parse_login_response(xml_text: str) -> dict[str, Any]:
     }
 
 
+
+PANIC_TYPE_BY_NAME: dict[str, int] = {
+    "police": 0,
+    "fire": 1,
+    "medical": 2,
+    "silent_police": 3,
+    "silent_medical": 4,
+    "silent_fire": 5,
+    # Issue #86: smoke automations often label this "aux"; APK maps fire panic to ptid 1.
+    "aux": 1,
+}
+
+
+def panic_type_id(name: str) -> int | None:
+    """Return the mobile PanicTypeId for a service name, if known."""
+    return PANIC_TYPE_BY_NAME.get(str(name).strip().lower())
+
+
+def parse_panic_items(xml_text: str) -> list[dict[str, Any]]:
+    """Read panic button classes from a dashboard/login XML payload."""
+    items: list[dict[str, Any]] = []
+    for tag in _soup(xml_text).find_all("panic"):
+        items.append(
+            {
+                "panic_id": _int_attr(tag, "pid", 0),
+                "panic_class_id": _int_attr(tag, "pcid", 0),
+                "panic_type_id": _int_attr(tag, "ptid", 0),
+                "description": _attr(tag, "pd"),
+            }
+        )
+    return items
+
+
+def parse_start_panic_response(xml_text: str) -> dict[str, Any]:
+    """Read success and panic id from a StartPanic XML response."""
+    root = _soup(xml_text).find("spr")
+    if root is None:
+        for candidate in _soup(xml_text).find_all(True):
+            if str(candidate.name).lower() == "spr":
+                root = candidate
+                break
+    if root is None:
+        raise ValueError("StartPanic response missing spr element")
+    success_raw = _attr(root, "s", "")
+    success = success_raw.lower() in {"true", "1", "yes"}
+    return {
+        "success": success,
+        "panic_id": _int_attr(root, "pid", 0),
+        "token_status": _int_attr(root, "ts", _int_attr(root, "TokenStatus", 0)),
+    }
+
+
+def resolve_panic_class_id(
+    items: list[dict[str, Any]],
+    *,
+    panic_type_id: int,
+    panic_class_id: int | None,
+) -> int:
+    """Pick a PanicClassId for the requested panic type."""
+    if panic_class_id is not None:
+        return panic_class_id
+    matches = [item for item in items if item.get("panic_type_id") == panic_type_id]
+    if not matches and items:
+        matches = [items[0]]
+    if not matches:
+        raise ValueError("no panic classes returned by Alarm.com for this account")
+    return int(matches[0]["panic_class_id"])
+
+
 def parse_live_video_stream(xml_text: str) -> dict[str, Any]:
     """Parse a GetLiveVideoStream XML document using the APK field names."""
     soup = _soup(xml_text)
@@ -334,6 +403,7 @@ class MobileVideoClient:
         self.customer_id: int | None = None
         self._lock = asyncio.Lock()
         self._login_retry_after = 0.0
+        self._panic_items: list[dict[str, Any]] = []
 
     @property
     def telus(self) -> bool:
@@ -458,6 +528,44 @@ class MobileVideoClient:
             raise RuntimeError("mobile stream token rejected")
         return parsed
 
+    async def start_panic(
+        self,
+        *,
+        device_uuid: str,
+        partition: int,
+        panic_class_id: int,
+        panic_type_id: int,
+    ) -> dict[str, Any]:
+        """Send StartPanic on the mobile servlet (same path as the Android app)."""
+        await self.ensure_login()
+        form = self._device_fields()
+        form.update(
+            {
+                "Action": "StartPanic",
+                "SessionToken": self.session_token or "",
+                "DeviceUUID": str(device_uuid),
+                "Partition": str(partition),
+                "PanicClassId": str(panic_class_id),
+                "PanicTypeId": str(panic_type_id),
+                "ForceServerError": "false",
+            }
+        )
+        form["CustomerId"] = str(self.customer_id if self.customer_id is not None else -1)
+        if self.seamless_login_token:
+            form["SeamlessLoginToken"] = self.seamless_login_token
+        body = await self._post(form)
+        parsed = parse_start_panic_response(body)
+        if parsed.get("token_status") == 1:
+            self.session_token = None
+            self._login_retry_after = asyncio.get_running_loop().time() + 300
+            raise RuntimeError("mobile panic request rejected (session expired)")
+        return parsed
+
+    @property
+    def panic_items(self) -> list[dict[str, Any]]:
+        """Panic button metadata from the latest mobile dashboard login."""
+        return list(self._panic_items)
+
     async def end_live_stream(self, camera_id: str, *, doorbell: bool) -> None:
         """Send EndLiveStream for a camera that previously started mobile live view."""
         device_id = mobile_device_id(camera_id)
@@ -483,7 +591,9 @@ class MobileVideoClient:
         form = self._device_fields()
         form["Action"] = "SeamlessLoginNew"
         form["SeamlessLoginToken"] = self.seamless_login_token or ""
-        self._absorb(parse_login_response(await self._post(form)))
+        body = await self._post(form)
+        self._absorb(parse_login_response(body))
+        self._panic_items = parse_panic_items(body)
 
     async def _login_as_login(self, login_as_token: str) -> None:
         form = self._device_fields()

@@ -135,3 +135,52 @@ get_temporary_user_schedule:
       required: true
       selector:
         text:
+
+trigger_panic:
+  name: Trigger panic
+  description: >-
+    Trigger an Alarm.com panic alarm through the same mobile path as the
+    Android app (StartPanic). Requires a Home Assistant administrator.
+    This contacts the central station — only use when you intend to dispatch.
+  fields:
+    config_entry_id:
+      name: Alarm.com account
+      description: Configuration entry id for the Alarm.com account to use.
+      required: true
+      selector:
+        config_entry:
+          integration: alarmdotcom
+    panic_type:
+      name: Panic type
+      description: >-
+        Mobile panic type id. Use fire or aux for smoke-driven automations;
+        police, medical, and silent_* match the app panic buttons.
+      required: true
+      example: fire
+      selector:
+        select:
+          options:
+            - police
+            - fire
+            - medical
+            - silent_police
+            - silent_medical
+            - silent_fire
+            - aux
+    partition_id:
+      name: Partition ID
+      description: Optional Alarm.com partition resource id. Defaults to the first partition.
+      required: false
+      selector:
+        text:
+    panic_class_id:
+      name: Panic class id
+      description: >-
+        Optional mobile PanicClassId (pcid). When omitted, the integration
+        picks the class that matches panic_type from the dashboard payload.
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 9999
+          mode: box

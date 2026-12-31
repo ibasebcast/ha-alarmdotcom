@@ -59,6 +59,7 @@ from .access_service import (
     SERVICE_SET_TEMPORARY_ACCESS,
     async_register_access_service,
 )
+from .panic_service import async_register_panic_service
 from .activity_history import ActivityFeedTracker
 from .auto_off import AutoOffManager
 from .camera_api import AlarmCameraSession
@@ -567,6 +568,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     hass.bus.async_listen(DEBUG_REQ_EVENT, handle_alarmdotcom_debug_request_event)
 
     async_register_access_service(hass)
+    async_register_panic_service(hass)
     _async_register_services(hass, config_entry, hub, auto_off_manager)
 
     LOGGER.info("%s: Finished initializing Alarmdotcom from config entry.", __name__)
