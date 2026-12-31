@@ -118,4 +118,3 @@ def async_register_panic_service(hass: HomeAssistant) -> None:
         schema=SERVICE_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
-

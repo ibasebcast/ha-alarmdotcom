@@ -146,24 +146,22 @@ def panic_type_id(name: str) -> int | None:
 
 def parse_panic_items(xml_text: str) -> list[dict[str, Any]]:
     """Read panic button classes from a dashboard/login XML payload."""
-    items: list[dict[str, Any]] = []
-    for tag in _soup(xml_text).find_all("panic"):
-        items.append(
-            {
-                "panic_id": _int_attr(tag, "pid", 0),
-                "panic_class_id": _int_attr(tag, "pcid", 0),
-                "panic_type_id": _int_attr(tag, "ptid", 0),
-                "description": _attr(tag, "pd"),
-            }
-        )
-    return items
+    return [
+        {
+            "panic_id": _int_attr(tag, "pid", 0),
+            "panic_class_id": _int_attr(tag, "pcid", 0),
+            "panic_type_id": _int_attr(tag, "ptid", 0),
+            "description": _attr(tag, "pd"),
+        }
+        for tag in _soup(xml_text).find_all("panic")
+    ]
 
 
 def parse_start_panic_response(xml_text: str) -> dict[str, Any]:
     """Read success and panic id from a StartPanic XML response."""
     root = _soup(xml_text).find("spr")
     if root is None:
-        for candidate in _soup(xml_text).find_all(True):
+        for candidate in _soup(xml_text).find_all(name=True):
             if str(candidate.name).lower() == "spr":
                 root = candidate
                 break

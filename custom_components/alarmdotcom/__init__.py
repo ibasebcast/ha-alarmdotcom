@@ -59,7 +59,6 @@ from .access_service import (
     SERVICE_SET_TEMPORARY_ACCESS,
     async_register_access_service,
 )
-from .panic_service import async_register_panic_service
 from .activity_history import ActivityFeedTracker
 from .auto_off import AutoOffManager
 from .camera_api import AlarmCameraSession
@@ -84,6 +83,7 @@ from .const import (
     STARTUP_MESSAGE,
 )
 from .hub import AlarmHub
+from .panic_service import async_register_panic_service
 from .schema import vol
 from .webrtc_ws import async_register as async_register_webrtc
 
