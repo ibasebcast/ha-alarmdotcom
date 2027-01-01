@@ -10,7 +10,13 @@ from unittest.mock import MagicMock, patch
 
 from custom_components.alarmdotcom._pyalarmdotcomajax.models.base import BatteryLevel
 from custom_components.alarmdotcom.const import DOMAIN
-from custom_components.alarmdotcom.sensor import AdcBatterySummarySensor, pyadc
+from custom_components.alarmdotcom.sensor import (
+    AdcBatterySummarySensor,
+    battery_classification_native_value_fn,
+    battery_classification_supported_fn,
+    pyadc,
+)
+from _pyalarmdotcomajax.models.partition import Partition
 
 
 def _make_device(name: str, battery_level: BatteryLevel | None) -> MagicMock:
@@ -114,18 +120,14 @@ def test_deleted_device_leaves_the_battery_summary_immediately() -> None:
     assert sensor.extra_state_attributes == {"devices": []}
     write_state.assert_called_once_with()
 
-def test_battery_status_sensor_kept_for_none_classification() -> None:
-    """BatteryLevel.NONE is a real provider value; keep Battery Status (southpas1966)."""
-    from custom_components.alarmdotcom.sensor import (
-        battery_classification_native_value_fn,
-        battery_classification_supported_fn,
-    )
+def test_battery_status_sensor_kept_for_none_classification_on_partition() -> None:
+    """Partitions keep Battery Status when classification is NONE (southpas1966 panel regression)."""
 
-    device = MagicMock()
+    device = MagicMock(spec=Partition)
+    device.id = "panel-1"
     device.attributes.battery_level_classification = BatteryLevel.NONE
     hub = MagicMock()
     hub.api.managed_devices.get.return_value = device
-
     assert battery_classification_supported_fn(hub, "panel-1")
     assert battery_classification_native_value_fn(hub, "panel-1") == "None"
 
