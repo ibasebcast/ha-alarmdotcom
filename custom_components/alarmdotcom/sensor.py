@@ -142,7 +142,7 @@ def battery_percentage_native_value_fn(hub: AlarmHub, resource_id: str) -> int |
 
 @callback
 def _battery_classification_absent(classification: pyadc.base.BatteryLevel | None) -> bool:
-    """True when the provider omits a usable enum (null JSON or BatteryLevel.NONE)."""
+    """Return whether the provider omits a usable enum (null JSON or BatteryLevel.NONE)."""
 
     return classification in (None, pyadc.base.BatteryLevel.NONE)
 
@@ -171,9 +171,11 @@ def battery_classification_supported_fn(hub: AlarmHub, resource_id: str) -> bool
     if not _battery_classification_absent(classification):
         return True
 
-    if isinstance(resource, pyadc.sensor.Sensor):
-        if resource.attributes.device_type is pyadc.sensor.SensorSubtype.FREEZE_SENSOR:
-            return False
+    if (
+        isinstance(resource, pyadc.sensor.Sensor)
+        and resource.attributes.device_type is pyadc.sensor.SensorSubtype.FREEZE_SENSOR
+    ):
+        return False
     return _panel_keeps_none_battery_classification(resource)
 
 
