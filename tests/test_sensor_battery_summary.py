@@ -19,6 +19,7 @@ from custom_components.alarmdotcom.sensor import (
     pyadc,
 )
 
+
 def _make_device(name: str, battery_level: BatteryLevel | None) -> MagicMock:
     """Build a mock managed device with the given name and battery classification."""
     device = MagicMock()
