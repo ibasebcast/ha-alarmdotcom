@@ -89,6 +89,7 @@ from .const import (
     STARTUP_MESSAGE,
 )
 from .hub import AlarmHub
+from .panic_service import async_register_panic_service
 from .schema import vol
 from .webrtc_ws import async_register as async_register_webrtc
 
@@ -652,6 +653,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     hass.bus.async_listen(DEBUG_REQ_EVENT, handle_alarmdotcom_debug_request_event)
 
     async_register_access_service(hass)
+    async_register_panic_service(hass)
     _async_register_services(hass, config_entry, hub, auto_off_manager)
 
     LOGGER.info("%s: Finished initializing Alarmdotcom from config entry.", __name__)
