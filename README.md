@@ -1,26 +1,32 @@
-# Maintained Fork
+<hr>
+<p align="center"><img src="https://user-images.githubusercontent.com/466460/175781161-dd70c5b4-d45a-4cdb-bf57-d4fd7fbedb0b.png" width="125"></p>
+<h1 align="center">Alarm.com for Home Assistant</h1>
+<p align="center">This is an unofficial project that is not affiliated with Alarm.com</p>
+<br />
+<p align="center">
+  <a href="https://github.com/ibasebcast/ha-alarmdotcom/actions/workflows/hassfest.yaml"><img alt="HACS/Hassfest validation" src="https://github.com/ibasebcast/ha-alarmdotcom/actions/workflows/hassfest.yaml/badge.svg?branch=main"></a>
+  <a href="https://github.com/ibasebcast/ha-alarmdotcom/actions/workflows/pre-commit.yaml"><img alt="Pre-commit checks" src="https://github.com/ibasebcast/ha-alarmdotcom/actions/workflows/pre-commit.yaml/badge.svg?branch=main" /></a>
+  <a href="https://github.com/ibasebcast/ha-alarmdotcom/commits/main"><img src="https://img.shields.io/github/commit-activity/y/ibasebcast/ha-alarmdotcom.svg" /></a>
+  <a href="https://buymeacoffee.com/ibasebcast"><img alt="Support ongoing integration maintenance" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20Maintenance-FFDD00?logo=buymeacoffee&amp;logoColor=black"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5.svg" /></a>
+  <a href="https://github.com/ibasebcast/ha-alarmdotcom/releases"><img src="https://img.shields.io/github/release/ibasebcast/ha-alarmdotcom.svg" /></a>
+  <a href="https://github.com/ibasebcast/ha-alarmdotcom/blob/main/LICENSE"><img alt="GitHub" src="https://img.shields.io/github/license/ibasebcast/ha-alarmdotcom"></a>
+</p>
 
-This is the maintained independent distribution of **Alarm.com for Home Assistant**. The [official repository](https://github.com/pyalarmdotcom/alarmdotcom) is the source of record; both distributions share runtime code, release notes and version numbers. Existing users can remain on this update channel. See [distribution maintenance](docs/maintenance/distribution-parity.md).
+<hr />
 
-The goal of this fork is to maintain compatibility with modern Home Assistant releases while continuing development of the Alarm.com integration as the Home Assistant platform evolves.
+This is a custom component that allows Home Assistant to interface with [Alarm.com](https://www.alarm.com/) by using the Alarm.com website's unofficial API. This component is designed primarily to integrate the Alarm.com security system functions; as such, it requires an Alarm.com package which includes security system support.
 
-Recent Home Assistant updates introduced architectural changes that affect older integrations. This fork adapts the integration to those changes and ensures continued functionality, including compliance with the Home Assistant device registry enforcement requirements introduced in Home Assistant 2025.12.
+Please note that Alarm.com may break functionality at any time.
 
-Repository and issue tracker:
+![image](https://user-images.githubusercontent.com/466460/171702200-c5edd68b-c54f-4ca4-82b3-d5a0bb97702b.png)
 
-https://github.com/ibasebcast/ha-alarmdotcom
+![image](https://user-images.githubusercontent.com/466460/171701963-e5b5f765-6817-4313-8fa1-6035f4c453e9.png)
 
-Community feedback, testing, and contributions are welcome.
 
----
-
-# Overview
-
-This custom integration allows Home Assistant to interface with [**Alarm.com**](https://Alarm.com) using the Alarm.com web platform.
-
-The integration focuses primarily on Alarm.com security system functionality and requires an Alarm.com service package that includes security system support.
-
-Because this integration communicates with Alarm.com cloud services, functionality may change if Alarm.com modifies their platform.
+**Maintained independent distribution:** Both distributions share release versions and integration behavior. Keep your existing update channel, and install only one. [Report issues here](https://github.com/ibasebcast/ha-alarmdotcom/issues). See [distribution maintenance](docs/maintenance/distribution-parity.md).
 
 ---
 > [!WARNING]
@@ -64,7 +70,7 @@ entries are not removed automatically; retain the intended entry and its entitie
 
 Back up Home Assistant before updating through Marketplace or HACS. Restart Home Assistant after the update.
 
-**HACS status:** [The default-catalog submission](https://github.com/hacs/default/pull/12316) is under maintainer review. Use the custom-repository steps below.
+**HACS status:** Custom repository. The original distribution is the HACS default listing; this independent channel remains supported. Use the custom-repository steps below.
 
 ### Install using Marketplace (Home Assistant 2026.11 and later)
 
@@ -127,7 +133,7 @@ Sign into the Alarm.com website using the **exact credentials configured in Home
 
 In Alarm.com's login management, grant access to the required device categories. In particular, enable **Lights/Thermostats** if you expect those devices in HA. Enable the **Activity** read permission for activity-history features. Reload the integration after changing permissions.
 
-Missing permissions can produce empty device lists or HTTP 423 responses while other device categories continue working. In #115, enabling Lights/Thermostats for the dedicated HA login immediately restored all four lights. Check permissions before reinstalling, capturing network traffic, or trying another build.
+Missing permissions can produce empty device lists or HTTP 423 responses while other device categories continue working. In [fork #115](https://github.com/ibasebcast/ha-alarmdotcom/issues/115), enabling Lights/Thermostats for the dedicated HA login immediately restored all four lights. Check permissions before reinstalling, capturing network traffic, or trying another build.
 
 ## Setup
 
@@ -515,6 +521,14 @@ Community testing and feedback help guide development priorities.
 
 ---
 
+# Known Issues and Limitations
+
+- WebSocket handshake retries and provider disconnects are still possible; HTTP polling is a fallback, not a guarantee of prompt device updates ([fork #176](https://github.com/ibasebcast/ha-alarmdotcom/issues/176)).
+- Panel event/snapshot conflicts may temporarily show Unknown; [upstream #585](https://github.com/pyalarmdotcom/alarmdotcom/issues/585) confirms automatic recovery in ordinary use on one system.
+- Continuous Janus playback remains under investigation ([upstream #553](https://github.com/pyalarmdotcom/alarmdotcom/issues/553), [fork #177](https://github.com/ibasebcast/ha-alarmdotcom/issues/177)). Experimental ADC-VDB105 mobile streaming is disabled by default; hardware validation is pending ([fork #190](https://github.com/ibasebcast/ha-alarmdotcom/issues/190)).
+- Unknown freeze readings are not evidence of safe temperatures ([fork #241](https://github.com/ibasebcast/ha-alarmdotcom/issues/241)). Panic activation is not included.
+- Direct live v3 upgrades remain unverified; keep the existing entry and a full backup.
+
 # Contributing
 
 Issues and pull requests are welcome.
@@ -527,8 +541,8 @@ When reporting issues include:
 
 * Home Assistant version
 * Integration version
-* Relevant Home Assistant logs
-* Diagnostics of your alarm.com config entry
+* Relevant sanitized Home Assistant logs
+* Sanitized diagnostics of your Alarm.com config entry (remove credentials, codes, tokens, account/device identifiers, URLs and private information before posting)
 
 ---
 
@@ -555,6 +569,8 @@ This fork exists to provide:
 # Credits
 
 Thanks to [Elhad Bar-Shai](https://github.com/elahd), [Justin Wong](https://github.com/uvjustin), and all prior contributors. We also credit [kjjohnsen](https://github.com/kjjohnsen) for the earlier [Alarm.com WebRTC camera integration and card](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration). Its card was [first committed on February 14, 2026](https://github.com/kjjohnsen/HomeAssistantADCCameraIntegration/commit/ceea6e9880310a1e41fd0700f2ea507fc1c0997e), before [this project's initial camera-card commit on March 20, 2026](https://github.com/ibasebcast/ha-alarmdotcom/commit/a1bba5484d4b65e6857b3cf0e09e05dce7406948). Both distributed card sources retain the original copyright and MIT license notice.
+
+Thank you to [Steve Reid (@Wheemer)](https://github.com/Wheemer), [@wsorenson](https://github.com/wsorenson), [@tshow](https://github.com/tshow), [@thrundle-1701](https://github.com/thrundle-1701), and all contributors and community testers. See the [release notes](release-notes/2026.12.31.md) for detailed attribution.
 
 # License
 

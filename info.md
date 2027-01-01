@@ -1,6 +1,8 @@
 # Alarm.com for Home Assistant
 
-A maintained custom integration for Alarm.com security systems.
+Unofficial community-maintained integration, not affiliated with Alarm.com. Install only one distribution.
+
+HACS custom repository | [Stable release](https://github.com/ibasebcast/ha-alarmdotcom/releases/latest) | [Documentation](https://github.com/ibasebcast/ha-alarmdotcom) | [Report an issue](https://github.com/ibasebcast/ha-alarmdotcom/issues)
 
 ## Supported Devices
 
@@ -17,14 +19,7 @@ A maintained custom integration for Alarm.com security systems.
 
 ## Camera Setup
 
-After installing, copy `www/alarm-webrtc-card.js` to your HA `www/` folder and add it as a Lovelace resource:
-
-```yaml
-url: /local/alarm-webrtc-card.js
-type: module
-```
-
-Then add to any dashboard:
+After restarting, the integration registers its bundled WebRTC card on storage-managed dashboards. Add to any dashboard:
 
 ```yaml
 type: custom:alarm-webrtc-card
