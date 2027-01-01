@@ -149,7 +149,8 @@ def _battery_classification_absent(classification: pyadc.base.BatteryLevel | Non
 
 @callback
 def _panel_keeps_none_battery_classification(resource: pyadc.base.AdcDeviceResource) -> bool:
-    """Partitions/panels keep Battery Status when classification is NONE (web JSON:API fields).
+    """
+    Partitions/panels keep Battery Status when classification is NONE (web JSON:API fields).
 
     Freeze zones omit it when unmonitored (#241 APK row path). Mobile apps surface panel
     battery trouble separately (PanelLowBattery) while the web catalog still carries the slot.

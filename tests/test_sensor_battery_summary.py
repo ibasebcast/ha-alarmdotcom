@@ -8,6 +8,8 @@ coverage rather than being implicitly exercised by the per-device tests.
 
 from unittest.mock import MagicMock, patch
 
+from _pyalarmdotcomajax.models.partition import Partition
+
 from custom_components.alarmdotcom._pyalarmdotcomajax.models.base import BatteryLevel
 from custom_components.alarmdotcom.const import DOMAIN
 from custom_components.alarmdotcom.sensor import (
@@ -16,8 +18,6 @@ from custom_components.alarmdotcom.sensor import (
     battery_classification_supported_fn,
     pyadc,
 )
-from _pyalarmdotcomajax.models.partition import Partition
-
 
 def _make_device(name: str, battery_level: BatteryLevel | None) -> MagicMock:
     """Build a mock managed device with the given name and battery classification."""
@@ -120,6 +120,7 @@ def test_deleted_device_leaves_the_battery_summary_immediately() -> None:
     assert sensor.extra_state_attributes == {"devices": []}
     write_state.assert_called_once_with()
 
+
 def test_battery_status_sensor_kept_for_none_classification_on_partition() -> None:
     """Partitions keep Battery Status when classification is NONE (southpas1966 panel regression)."""
 
@@ -130,4 +131,3 @@ def test_battery_status_sensor_kept_for_none_classification_on_partition() -> No
     hub.api.managed_devices.get.return_value = device
     assert battery_classification_supported_fn(hub, "panel-1")
     assert battery_classification_native_value_fn(hub, "panel-1") == "None"
-
