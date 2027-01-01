@@ -190,8 +190,10 @@ def battery_classification_native_value_fn(hub: AlarmHub, resource_id: str) -> s
     classification = getattr(resource.attributes, "battery_level_classification", None)
     if classification is None:
         return None
-    if classification is pyadc.base.BatteryLevel.NONE and not _panel_keeps_none_battery_classification(resource):
-        return None
+    if _battery_classification_absent(classification):
+        if not _panel_keeps_none_battery_classification(resource):
+            return None
+        return BATTERY_CLASSIFICATION_LABELS[pyadc.base.BatteryLevel.NONE]
 
     return BATTERY_CLASSIFICATION_LABELS.get(classification, str(classification).title())
 

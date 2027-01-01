@@ -128,7 +128,7 @@ def test_battery_status_sensor_kept_for_none_classification_on_partition() -> No
     device = MagicMock(spec=Partition)
     device.id = "panel-1"
     device.attributes = MagicMock()
-    device.attributes.battery_level_classification = BatteryLevel.NONE
+    device.attributes.battery_level_classification = pyadc.base.BatteryLevel.NONE
     hub = MagicMock()
     hub.api.managed_devices.get.return_value = device
     assert battery_classification_supported_fn(hub, "panel-1")
