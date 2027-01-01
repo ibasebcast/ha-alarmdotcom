@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 from _pyalarmdotcomajax.models.partition import Partition
 
 from custom_components.alarmdotcom._pyalarmdotcomajax.models.base import BatteryLevel
-.alarmdotcom._pyalarmdotcomajax.models.base import BatteryLevel
 from custom_components.alarmdotcom.const import DOMAIN
 from custom_components.alarmdotcom.sensor import (
     AdcBatterySummarySensor,
