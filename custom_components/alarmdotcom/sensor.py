@@ -141,6 +141,25 @@ def battery_percentage_native_value_fn(hub: AlarmHub, resource_id: str) -> int |
 
 
 @callback
+def _battery_classification_absent(classification: pyadc.base.BatteryLevel | None) -> bool:
+    """True when the provider omits a usable enum (null JSON or BatteryLevel.NONE)."""
+
+    return classification in (None, pyadc.base.BatteryLevel.NONE)
+
+
+@callback
+def _panel_keeps_none_battery_classification(resource: pyadc.base.AdcDeviceResource) -> bool:
+    """
+    Partitions/panels keep Battery Status when classification is NONE (web JSON:API fields).
+
+    Freeze zones omit it when unmonitored (#241 APK row path). Mobile apps surface panel
+    battery trouble separately (PanelLowBattery) while the web catalog still carries the slot.
+    """
+
+    return isinstance(resource, pyadc.partition.Partition)
+
+
+@callback
 def battery_classification_supported_fn(hub: AlarmHub, resource_id: str) -> bool:
     """Check if the battery classification sensor is supported."""
 
@@ -149,7 +168,13 @@ def battery_classification_supported_fn(hub: AlarmHub, resource_id: str) -> bool
         return False
 
     classification = getattr(resource.attributes, "battery_level_classification", None)
-    return classification not in (None, pyadc.base.BatteryLevel.NONE)
+    if not _battery_classification_absent(classification):
+        return True
+
+    if isinstance(resource, pyadc.sensor.Sensor):
+        if resource.attributes.device_type is pyadc.sensor.SensorSubtype.FREEZE_SENSOR:
+            return False
+    return _panel_keeps_none_battery_classification(resource)
 
 
 @callback
@@ -161,7 +186,9 @@ def battery_classification_native_value_fn(hub: AlarmHub, resource_id: str) -> s
         return None
 
     classification = getattr(resource.attributes, "battery_level_classification", None)
-    if classification in (None, pyadc.base.BatteryLevel.NONE):
+    if classification is None:
+        return None
+    if classification is pyadc.base.BatteryLevel.NONE and not _panel_keeps_none_battery_classification(resource):
         return None
 
     return BATTERY_CLASSIFICATION_LABELS.get(classification, str(classification).title())
