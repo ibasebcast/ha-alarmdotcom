@@ -325,7 +325,7 @@ class AdcBinarySensorEntityDescription(
     """Return the device class for the binary sensor."""
 
 @callback
-def sensor_extra_attrib_fn(device: pyadc.base.AdcDeviceResource) -> dict[str, str]:
+def sensor_extra_attrib_fn(device: pyadc.base.AdcDeviceResource) -> dict[str, str | int | bool]:
     """
     Expose the Alarm.com resource ID as an entity attribute.
 
@@ -335,10 +335,17 @@ def sensor_extra_attrib_fn(device: pyadc.base.AdcDeviceResource) -> dict[str, st
     (see #14) -- surfacing it directly on the entity avoids that step.
     """
 
-    attributes = {"resource_id": device.id}
+    attributes: dict[str, str | int | bool] = {"resource_id": device.id}
     label = getattr(device.attributes, "display_state_text", None)
     if isinstance(label, str) and label.strip():
         attributes["display_state_text"] = label.strip()
+    if getattr(device.attributes, "device_type", None) is pyadc.sensor.SensorSubtype.FREEZE_SENSOR:
+        monitoring = getattr(device.attributes, "is_monitoring_enabled", None)
+        if isinstance(monitoring, bool):
+            attributes["activity_monitoring_enabled"] = monitoring
+        open_closed = getattr(device.attributes, "open_closed_status", None)
+        if isinstance(open_closed, int):
+            attributes["open_closed_status"] = open_closed
     return attributes
 
 ENTITY_DESCRIPTIONS: list[AdcEntityDescription] = [

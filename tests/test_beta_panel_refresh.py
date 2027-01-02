@@ -134,6 +134,9 @@ class TestFreeze(TestCase):
         assert sensor_extra_attrib_fn(sensor)["display_state_text"] == "OK"
         sensor.attributes.display_state_text = "Status Unknown"
         assert is_on_fn(hub, sensor.id) is None
+        extra_unknown = sensor_extra_attrib_fn(sensor)
+        assert extra_unknown["activity_monitoring_enabled"] is False
+        assert extra_unknown["open_closed_status"] == 0
         sensor.attributes.display_state_text = "OK"
         sensor.attributes.is_malfunctioning = True
         assert is_on_fn(hub, sensor.id) is None
