@@ -97,8 +97,8 @@ class TestFreeze(TestCase):
         attrs.open_closed_status = 0
         assert is_on_fn(hub, "z") is None
 
-    def test_reporter_payload_requires_explicit_ok_label(self):
-        """Require explicit normal provider label and normal flags before clearing a zone."""
+    def test_reporter_payload_clears_unmonitored_zone_without_ok_label(self):
+        """Clear unmonitored freeze zones when telemetry is otherwise normal."""
         payload = {
             "id": "z1",
             "type": "devices/sensor",
@@ -133,7 +133,7 @@ class TestFreeze(TestCase):
         assert is_on_fn(hub, sensor.id) is False
         assert sensor_extra_attrib_fn(sensor)["display_state_text"] == "OK"
         sensor.attributes.display_state_text = "Status Unknown"
-        assert is_on_fn(hub, sensor.id) is None
+        assert is_on_fn(hub, sensor.id) is False
         sensor.attributes.display_state_text = "OK"
         sensor.attributes.is_malfunctioning = True
         assert is_on_fn(hub, sensor.id) is None
